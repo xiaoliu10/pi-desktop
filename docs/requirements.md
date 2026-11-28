@@ -191,6 +191,27 @@
 
 **上游依赖**：pi 内核 SettingsManager 项目级合并语义不变。
 
+### R-model-06　普通入口首次发送前的模型一致性确认
+
+**需求**：Desktop 普通连接（`trustProject: false` ≈ `pi --no-approve`，pi 会忽略项目级设置）新建会话后、**首次 prompt 下发前**，若项目期望模型（`<cwd>/.pi/settings.json` 的 `defaultProvider/defaultModel`）与 RPC `get_state` 回读的实际 provider/model 不一致（同 id 不同 provider 也算不一致），必须同时完整显示两者，用户确认后才把**该会话**切到项目期望模型并发送；确认成功以 `set_model` 后 `get_state` 回读一致为准。
+
+**背景**：R-model-05 修的是「显示与草稿」层；普通入口 `--no-approve` 下 pi 实际按全局默认解析，新任务页却显示项目默认——显示层对齐不改变 RPC 事实，用户确认的模型和实际跑的模型仍可能不同（provider 不同、id 相同最隐蔽）。
+
+**验收**：
+- 首次发送前比较完整 `provider/id`（同 id 不同 provider 视为不一致）；确认文案同时显示项目期望与实际会话模型。
+- 用户确认 → 只对**该会话** `set_model` 到项目期望模型，成功（get_state 回读一致）后才发首条消息；确认不改变项目 trust，不自动授权项目资源。
+- 取消（含重试再取消）、切换失败、导航切走、并发/重复发送、腾位重连，都不能绕过确认把首条消息发出去；消息草稿在这些失败路径保留。
+- 模型切换以 `get_state` 回读为准：`set_model` 后回读不一致即报错，不把请求值当作已生效。
+- 首条消息被 pi 接受后要求即清除；后续普通追问不再确认。已有历史的会话不因项目有默认而获得确认要求。
+- 用户显式选择的模型（新任务页草稿或运行中手选）算显式选择：显式选择与项目期望一致时不弹确认；确认要求可被显式选择改写，改写后按新选择校验。
+- 既有「现有会话显式选择保留」「会话键草稿腾位重连沿用」语义（R-model-05 / PR #163）不变。
+
+**状态**：满足（本 PR；待发版验收）。
+
+**上游依赖**：pi RPC `get_state`/`set_model` 语义不变。
+
+**回归触发**：改 `src/main/pi/backend.ts` 的 `connectInteractive`/`prompt` 首发 gate/`model` 代际参数/`applyModel` 回读、`src/renderer/pi/adapter.ts` 的 `confirmFirstPromptModel`/发送路径 firstPrompt、`src/main/index.ts`+`src/preload/index.ts` 的参数透传。测试：`tests/pi-backend.test.ts`（gates ordinary / keeps the unsent 用例）、`tests/pi-desktop-start.test.ts`（compares full / delayed first-model 用例）。
+
 **回归触发**：改 `src/renderer/pi/adapter.ts` 的 `composerModelId`/发送路径模型下发/`refreshProjectDefault`、`src/main/pi/model-catalog.ts` 的 `readProjectDefaultModel`、`src/renderer/pi/PiReplicaApp.tsx` 的显示与拉取。测试：`tests/model-project-default.test.ts`、`tests/draft-model-scope.test.ts`（one-shot 用例）。
 
 ---

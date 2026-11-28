@@ -367,11 +367,11 @@ function registerIpc() {
   handle('resources', cwd => host.resources(cwd));
   handle('connect', input => {
     if (!input || typeof input.trustProject !== 'boolean' || !isAccessMode(input.permission)) throw new Error('连接参数无效');
-    return host.backend.connect(input);
+    return host.backend.connectInteractive(input);
   });
   handle('setAccessMode', (key, mode) => host.backend.setAccessMode(key, mode));
   handle('runs', () => host.backend.runs());
-  handle('prompt', (key, text, behavior, images) => { if (typeof text !== 'string' || !['steer', 'followUp'].includes(behavior)) throw new Error('输入无效'); return host.backend.prompt(key, text, behavior, images); });
+  handle('prompt', (key, text, behavior, images, firstPrompt) => { if (typeof text !== 'string' || !['steer', 'followUp'].includes(behavior)) throw new Error('输入无效'); return host.backend.prompt(key, text, behavior, images, false, firstPrompt); });
   handle('refreshCommands', key => { if (typeof key !== 'string' || !key) throw new Error('输入无效'); return host.backend.refreshCommands(key); });
   handle('refreshModels', key => { if (typeof key !== 'string' || !key) throw new Error('输入无效'); return host.backend.refreshModels(key); });
   handle('compact', (key, customInstructions) => { if (customInstructions !== undefined && typeof customInstructions !== 'string') throw new Error('输入无效'); return host.backend.compact(key, customInstructions || undefined); });
@@ -394,7 +394,7 @@ function registerIpc() {
   handle('packageRegister', spec => { if (typeof spec !== 'string') throw new Error('包来源无效'); return host.packageRegister(spec); });
   handle('close', key => host.backend.close(key));
   handle('refresh', key => host.backend.refresh(key));
-  handle('model', (key, provider, id) => host.backend.model(key, provider, id));
+  handle('model', (key, provider, id, generation) => host.backend.model(key, provider, id, generation));
   handle('respond', (key, generation, response) => host.backend.respond(key, generation, response));
   handle('forkMessage', (key, entryId) => host.backend.forkTo(key, entryId));
   handle('review', cwd => host.review(cwd));
