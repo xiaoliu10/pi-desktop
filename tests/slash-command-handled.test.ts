@@ -56,10 +56,10 @@ describe('slash command disposition=handled settles the optimistic send', () => 
   });
 
   it('keeps the draft cleared when the handled command starts its own turn (/goal seeds a drafting prompt)', async () => {
-    api.prompt.mockReturnValueOnce(async () => {
+    api.prompt.mockImplementationOnce(async () => {
       // pi-goal-x's /goal handler calls pi.sendUserMessage(...) before the command returns,
       // so agent_start is already on the wire (or arrives right after) when Desktop learns 'handled'.
-      emit({ type: 'agent_start', key: run.key, generation: run.generation });
+      emit({ type: 'rpc', key: run.key, generation: run.generation, event: { type: 'agent_start' } });
       return 'handled';
     });
     usePiStore.getState().send('/goal 完善 AQA 自动量化交易工作台，让我能在对话中提交自己的策略脚本');
