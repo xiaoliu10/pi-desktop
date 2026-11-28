@@ -184,12 +184,14 @@
 **验收**：
 - 新任务页未显式选模型时，显示与 pi 解析同序的默认：项目级（带「项目默认」徽标）→ 全局；已选会话不受项目级默认外溢。
 - 新任务页显式选择的模型只作用于**由它创建的那一个会话**（下发后草稿即清）；会话键草稿的腾位重连语义不变（PR #163）。
-- Desktop 不下发模型时，pi 按项目级配置解析（内核既有行为，`projectTrusted` 默认 true）。
+- 普通连接以 RPC 回读为准；项目期望与实际选择不同时按 R-model-06 确认。
 - `<cwd>/.pi/settings.json` 缺失/损坏/字段非字符串时静默回退全局默认显示，不报错不阻塞会话。
 
 **状态**：满足（本 PR；待发版验收）。
 
 **上游依赖**：pi 内核 SettingsManager 项目级合并语义不变。
+
+**回归触发**：改 `src/renderer/pi/adapter.ts` 的 `composerModelId`/发送路径模型下发/`refreshProjectDefault`、`src/main/pi/model-catalog.ts` 的 `readProjectDefaultModel`、`src/renderer/pi/PiReplicaApp.tsx` 的显示与拉取。测试：`tests/model-project-default.test.ts`、`tests/draft-model-scope.test.ts`（one-shot 用例）。
 
 ### R-model-06　普通入口首次发送前的模型一致性确认
 
@@ -212,7 +214,7 @@
 
 **回归触发**：改 `src/main/pi/backend.ts` 的 `connectInteractive`/`prompt` 首发 gate/`model` 代际参数/`applyModel` 回读、`src/renderer/pi/adapter.ts` 的 `confirmFirstPromptModel`/发送路径 firstPrompt、`src/main/index.ts`+`src/preload/index.ts` 的参数透传。测试：`tests/pi-backend.test.ts`（gates ordinary / keeps the unsent 用例）、`tests/pi-desktop-start.test.ts`（compares full / delayed first-model 用例）。
 
-**回归触发**：改 `src/renderer/pi/adapter.ts` 的 `composerModelId`/发送路径模型下发/`refreshProjectDefault`、`src/main/pi/model-catalog.ts` 的 `readProjectDefaultModel`、`src/renderer/pi/PiReplicaApp.tsx` 的显示与拉取。测试：`tests/model-project-default.test.ts`、`tests/draft-model-scope.test.ts`（one-shot 用例）。
+
 
 ---
 
