@@ -1,0 +1,71 @@
+/**
+ * Orchestrator 双模型编排契约（主进程 ↔ 渲染层共享）。
+ *
+ * 设计文档：docs/design/plan-execution-models.md。一次用户发送 = 一个 task，
+ * 同一 pi 会话内由规划者（A）与执行者（B）按阶段交替：
+ *
+ *   规划 A ──纯问答──────────→ 完成
+ *   规划 A ──交付计划──→ 执行 B ──完成──→ 复核 A ──计划未变──→ 完成
+ *                                           └─计划修订──→ 执行 B（最多 reworkLimit 次）
+ *
+ * 阶段推进只依据 pi 事件（结算、工具调用），不新增扩展工具：
+ * - 规划者在本回合调用 desktop_update_plan 写下清单 = 「有实施工作」，清单即计划；
+ * - 规划者本回合没写清单 = 纯问答，任务结束，执行者不启动（只走 A）；
+ * - 执行者完成后规划者只读复核；复核回合再次改写清单 = 计划修订，重新派发执行。
+ */
+
+export type OrchestratorRole = 'planner' | 'executor';
+
+/** 一对模型的稳定引用；provider/modelId 与 pi models.json 一致。 */
+export interface OrchestratorModelRef { provider: string; modelId: string }
+
+/** 规划者与执行者的配对（用户在设置里选定；Opus/Sonnet 只是示例）。 */
+export interface OrchestratorPair {
+  planner: OrchestratorModelRef;
+  executor: OrchestratorModelRef;
+  /** 每条用户任务最多返工次数（规划者复核后重新派发执行）。默认 2。 */
+  reworkLimit: number;
+}
+
+export type OrchestratorPhase =
+  | 'planning'      // 规划者 A 正在处理用户输入（首回合）
+  | 'executing'     // 执行者 B 正在按计划执行
+  | 'reviewing'     // 规划者 A 只读复核执行结果
+  | 'done'          // 任务完成（纯问答 / 复核通过）
+  | 'blocked'       // 返工次数耗尽，等待用户决定
+  | 'cancelled';    // 用户停止
+
+/** 一次交接的可见记录（任务时间线上的一次角色切换）。 */
+export interface OrchestratorHandoff {
+  id: string;
+  /** 递增序号，UI 时间线排序用。 */
+  seq: number;
+  from: OrchestratorRole | 'user';
+  to: OrchestratorRole;
+  at: number;
+  reason: 'plan-written' | 'executor-done' | 'plan-revised' | 'plan-unchanged' | 'no-plan' | 'rework-exhausted' | 'cancelled';
+  /** 本次交接时计划清单的版本号（规划者每写一次清单 +1）。 */
+  planRevision: number;
+}
+
+/** 每条用户任务的编排状态；PiRun.orchestrator 携带到渲染层。 */
+export interface OrchestratorTask {
+  taskId: string;
+  phase: OrchestratorPhase;
+  /** 当前正在（或下一次将要）使用的角色与真实模型。 */
+  activeRole: OrchestratorRole;
+  planRevision: number;
+  reworks: number;
+  handoffs: OrchestratorHandoff[];
+  startedAt: number;
+  endedAt?: number;
+}
+
+export const ORCHESTRATOR_DEFAULT_REWORK_LIMIT = 2;
+
+export function isOrchestratorPair(value: unknown): value is OrchestratorPair {
+  if (!value || typeof value !== 'object') return false;
+  const p = value as Record<string, unknown>;
+  const ref = (r: unknown) => !!r && typeof r === 'object' && typeof (r as any).provider === 'string' && typeof (r as any).modelId === 'string';
+  return ref(p.planner) && ref(p.executor);
+}

@@ -1,0 +1,94 @@
+/**
+ * Orchestrator 阶段状态机（纯逻辑，不依赖 pi 进程）。
+ *
+ * 由 PiBackend 按会话驱动：用户发送 → begin()；每个 pi 回合 agent_settled 时用本回合
+ * 观测到的事实（是否调用了 desktop_update_plan）调 onSettled()，拿到下一阶段与目标模型，
+ * 由 backend 切模型并发下一条内部续跑指令。取消（stop）立即终止，优先级高于任何续跑。
+ *
+ * 契约见 src/shared/orchestrator.ts；设计见 docs/design/plan-execution-models.md §4。
+ */
+import type { OrchestratorPair, OrchestratorRole, OrchestratorTask } from '../../shared/orchestrator';
+import { ORCHESTRATOR_DEFAULT_REWORK_LIMIT } from '../../shared/orchestrator';
+
+/** 规划者写计划清单所用的工具（与 extensions/desktop-policy/plan.mjs 一致）。 */
+export const PLAN_TOOL_NAME = 'desktop_update_plan';
+
+export interface SettledFacts {
+  /** 本回合内调用 desktop_update_plan 的次数（≥1 即视为写了/改了计划）。 */
+  planToolCalls: number;
+}
+
+export class OrchestratorMachine {
+  private readonly tasks = new Map<string, OrchestratorTask>();
+  private seq = 0;
+  constructor(private readonly pair: OrchestratorPair) {}
+
+  get defaultReworkLimit() { return Number.isFinite(this.pair.reworkLimit) && this.pair.reworkLimit >= 0 ? this.pair.reworkLimit : ORCHESTRATOR_DEFAULT_REWORK_LIMIT; }
+
+  task(taskId: string): OrchestratorTask | undefined { return this.tasks.get(taskId); }
+  get current(): OrchestratorTask | undefined { return [...this.tasks.values()].at(-1); }
+
+  /** 用户发送：开一个新任务，规划者先上。同一会话上一任务若未终态，先按取消收口。 */
+  begin(taskId: string): OrchestratorTask {
+    for (const t of this.tasks.values()) if (!['done', 'blocked', 'cancelled'].includes(t.phase)) this.cancel(t.taskId);
+    const task: OrchestratorTask = { taskId, phase: 'planning', activeRole: 'planner', planRevision: 0, reworks: 0, handoffs: [], startedAt: Date.now() };
+    this.tasks.set(taskId, task);
+    return task;
+  }
+
+  /** 当前阶段应使用的模型。 */
+  modelFor(task: OrchestratorTask) { return task.activeRole === 'planner' ? this.pair.planner : this.pair.executor; }
+
+  /** 规划者是否处于只读阶段（规划首回合与复核都不该改文件）。 */
+  plannerReadOnly(task: OrchestratorTask) { return task.phase === 'planning' || task.phase === 'reviewing'; }
+
+  /**
+   * 一个 pi 回合结算。返回更新后的任务；未知/已终态任务返回 undefined（调用方不得续跑）。
+   * 同一结算重复投递是幂等的：终态任务不再产生交接。
+   */
+  onSettled(taskId: string, facts: SettledFacts): OrchestratorTask | undefined {
+    const task = this.tasks.get(taskId);
+    if (!task) return undefined;
+    if (['done', 'blocked', 'cancelled'].includes(task.phase)) return task;
+    const record = (from: OrchestratorRole | 'user', to: OrchestratorRole, reason: OrchestratorTask['handoffs'][number]['reason']) => {
+      task.handoffs.push({ id: `${taskId}-h${++this.seq}`, seq: this.seq, from, to, at: Date.now(), reason, planRevision: task.planRevision });
+    };
+    const handoff = (to: OrchestratorRole, reason: OrchestratorTask['handoffs'][number]['reason']) => { record(task.activeRole, to, reason); task.activeRole = to; };
+    const wrotePlan = facts.planToolCalls > 0;
+    switch (task.phase) {
+      case 'planning':
+        if (!wrotePlan) { task.phase = 'done'; task.endedAt = Date.now(); task.handoffs.push({ id: `${taskId}-h${++this.seq}`, seq: this.seq, from: 'user', to: 'planner', at: Date.now(), reason: 'no-plan', planRevision: 0 }); return task; }
+        task.planRevision += 1; // 一个回合 = 一次修订，调用次数不是版本数
+        handoff('executor', 'plan-written');
+        task.phase = 'executing';
+        return task;
+      case 'executing':
+        handoff('planner', 'executor-done');
+        task.phase = 'reviewing';
+        return task;
+      case 'reviewing':
+        if (!wrotePlan) { task.phase = 'done'; task.endedAt = Date.now(); task.handoffs.push({ id: `${taskId}-h${++this.seq}`, seq: this.seq, from: 'executor', to: 'planner', at: Date.now(), reason: 'plan-unchanged', planRevision: task.planRevision }); return task; }
+        if (task.reworks >= this.defaultReworkLimit) { task.phase = 'blocked'; task.endedAt = Date.now(); task.handoffs.push({ id: `${taskId}-h${++this.seq}`, seq: this.seq, from: 'executor', to: 'planner', at: Date.now(), reason: 'rework-exhausted', planRevision: task.planRevision }); return task; }
+        task.planRevision += 1;
+        task.reworks += 1;
+        handoff('executor', 'plan-revised');
+        task.phase = 'executing';
+        return task;
+      default:
+        return task;
+    }
+  }
+
+  /** 用户停止：取消优先于任何自动续跑；已终态任务不变。 */
+  cancel(taskId: string): OrchestratorTask | undefined {
+    const task = this.tasks.get(taskId);
+    if (!task) return undefined;
+    if (['done', 'blocked', 'cancelled'].includes(task.phase)) return task;
+    task.phase = 'cancelled'; task.endedAt = Date.now();
+    task.handoffs.push({ id: `${taskId}-h${++this.seq}`, seq: this.seq, from: task.activeRole, to: task.activeRole, at: Date.now(), reason: 'cancelled', planRevision: task.planRevision });
+    return task;
+  }
+
+  /** backend 发出一次续跑后调用：记录「已派发」，同一结算不会被再次续跑。 */
+  markDispatched(_taskId: string) { /* 预留：崩溃恢复对账时使用 */ }
+}

@@ -1,0 +1,212 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { afterEach, expect, it, vi } from 'vitest';
+import { PiBackend } from '../src/main/pi/backend';
+import { SessionIndex } from '../src/main/pi/session-index';
+import { discoverPi } from '../src/main/pi/environment';
+import type { PiEvent } from '../src/shared/pi';
+import type { OrchestratorPair } from '../src/shared/orchestrator';
+
+/**
+ * Orchestrator 切片 1：真实 bundled pi + 本地模拟双模型（零计费）。
+ * backend 在同一会话内按阶段切换 A/B 并自动续跑；模型服务侧记录的请求序列就是证据。
+ *
+ *   规划 A（写清单）→ 执行 B → 复核 A（改清单=修订）→ 执行 B → 复核 A（不改）→ 完成
+ */
+const roots: string[] = [];
+const backends: PiBackend[] = [];
+let server: http.Server | undefined;
+afterEach(async () => {
+  backends.splice(0).forEach(b => b.dispose());
+  if (server) { server.closeAllConnections(); await new Promise<void>(r => server!.close(() => r())); server = undefined; }
+  roots.splice(0).forEach(p => fs.rmSync(p, { recursive: true, force: true }));
+});
+const real = process.env.PI_TEST_RUNTIME === 'bundled' ? 'bundled' : process.env.PI_TEST_EXECUTABLE;
+
+const PAIR: OrchestratorPair = { planner: { provider: 'orch', modelId: 'model-a' }, executor: { provider: 'orch', modelId: 'model-b' }, reworkLimit: 2 };
+
+/** 模型服务脚本：按「角色 + 回合内是否已有工具结果」决定回复。 */
+type Script = (model: string, turnStart: boolean, turnIndex: number) => { deltas: any[]; finish: string | null };
+
+async function harness(script: Script) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'orch-slice1-')));
+  roots.push(root);
+  const agent = path.join(root, 'agent'); const project = path.join(root, 'project'); const owned = path.join(agent, 'sessions', 'desktop');
+  fs.mkdirSync(project, { recursive: true }); fs.mkdirSync(owned, { recursive: true });
+  const requests: Array<{ model: string; lastRole: string; turn: number; tools: string[]; firstUser: string }> = [];
+  const turnCounter: Record<string, number> = {};
+  server = http.createServer(async (req, res) => {
+    let raw = ''; for await (const c of req) raw += c;
+    const body = JSON.parse(raw);
+    const turnStart = (body.messages ?? []).at(-1)?.role === 'user';
+    if (turnStart) turnCounter[body.model] = (turnCounter[body.model] ?? 0) + 1;
+    const turn = turnCounter[body.model] ?? 1;
+    const firstUser = JSON.stringify(((body.messages ?? []).find((m: any) => m.role === 'user')?.content ?? ''));
+    requests.push({ model: body.model, lastRole: (body.messages ?? []).at(-1)?.role, turn, tools: (body.tools ?? []).map((t: any) => t.function.name), firstUser });
+    const { deltas, finish } = script(body.model, turnStart, turn);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    for (const d of deltas) res.write('data: ' + JSON.stringify({ id: 'o', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta: d, finish_reason: null }] }) + '\n\n');
+    res.write('data: ' + JSON.stringify({ id: 'o', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: finish }] }) + '\n\n');
+    res.end('data: [DONE]\n\n');
+  });
+  await new Promise<void>(r => server!.listen(0, '127.0.0.1', r));
+  const port = (server.address() as any).port;
+  fs.writeFileSync(path.join(agent, 'settings.json'), JSON.stringify({ retry: { enabled: false }, packages: [] }));
+  fs.writeFileSync(path.join(agent, 'models.json'), JSON.stringify({ providers: { orch: {
+    baseUrl: `http://127.0.0.1:${port}/v1`, api: 'openai-completions', apiKey: 'local-only',
+    models: [
+      { id: 'model-a', name: 'Planner A', reasoning: false, input: ['text'], contextWindow: 64000, maxTokens: 1000 },
+      { id: 'model-b', name: 'Executor B', reasoning: false, input: ['text'], contextWindow: 64000, maxTokens: 1000 },
+    ],
+  } } }));
+  const env = discoverPi(real === 'bundled' ? { runtime: 'bundled', agentDir: agent } : { executable: real, agentDir: agent }, real === 'bundled' ? { PATH: '' } : { PATH: process.env.PATH }, process.env.PI_TEST_RUNTIME_DIR);
+  const index = new SessionIndex([path.join(agent, 'sessions')], owned);
+  const events: PiEvent[] = [];
+  const backend = new PiBackend(env, index, owned, path.resolve('extensions/desktop-policy/index.mjs'), e => events.push(e));
+  backends.push(backend);
+  const settledCount = (key: string) => events.filter(e => e.type === 'rpc' && e.key === key && e.event.type === 'agent_settled').length;
+  const waitSettled = async (key: string, before: number, timeout = 20000) => {
+    await vi.waitFor(() => expect(settledCount(key)).toBeGreaterThan(before), { timeout, interval: 100 });
+  };
+  return { backend, events, requests, project, settledCount, waitSettled };
+}
+
+const planCall = (id: string, step: string) => ({ role: 'assistant', tool_calls: [{ index: 0, id, type: 'function', function: { name: 'desktop_update_plan', arguments: JSON.stringify({ plan: [{ step, status: 'in_progress' }] }) } }] });
+const text = (t: string) => ({ role: 'assistant', content: t });
+
+it.skipIf(!real)('orchestrator: A plans → B executes → A reviews (revises) → B executes → A reviews (ok) → done', async () => {
+  // 规划 A：首回合写清单；复核回合 1 改清单（返工）；复核回合 2 不改。执行 B：纯文本。
+  const script: Script = (model, turnStart, turn) => {
+    if (!turnStart) return { deltas: [text('ok')], finish: 'stop' };
+    if (model === 'model-a') {
+      if (turn === 1) return { deltas: [planCall('plan-1', '第一步')], finish: 'tool_calls' };
+      if (turn === 2) return { deltas: [planCall('plan-2', '第一步（修订）')], finish: 'tool_calls' };
+      return { deltas: [text('验收通过')], finish: 'stop' };
+    }
+    return { deltas: [text('执行完成')], finish: 'stop' };
+  };
+  const { backend, requests, project, settledCount, waitSettled } = await harness(script);
+  const run = await backend.connect({ cwd: project, trustProject: false, permission: 'ask', orchestrator: PAIR });
+  const before = settledCount(run.key);
+  await backend.prompt(run.key, '修复折叠侧栏', 'followUp');
+  await vi.waitFor(() => expect(backend.runs().find(r => r.key === run.key)?.status).toBe('idle'), { timeout: 30000, interval: 100 });
+  // 等所有阶段跑完：共 6 个 pi 回合（A 规划、B、A 复核1、B、A 复核2 = 5 个推理回合 + 规划回合的工具续轮）
+  await vi.waitFor(() => expect(backend.runs().find(r => r.key === run.key)?.orchestrator?.phase).toBe('done'), { timeout: 30000, interval: 100 });
+  void before; void waitSettled;
+
+  // 模型服务收到的回合序列（按回合首请求统计，忽略工具续轮）
+  const turns = requests.filter(r => r.lastRole === 'user').map(r => r.model);
+  expect(turns).toEqual(['model-a', 'model-b', 'model-a', 'model-b', 'model-a']);
+  // 同一会话文件
+  expect(backend.runs().find(r => r.key === run.key)!.file).toBe(run.file);
+  const task = backend.runs().find(r => r.key === run.key)!.orchestrator!;
+  expect(task.phase).toBe('done');
+  expect(task.reworks).toBe(1);
+  expect(task.planRevision).toBe(2);
+  expect(task.handoffs.map(h => h.reason)).toEqual(['plan-written', 'executor-done', 'plan-revised', 'executor-done', 'plan-unchanged']);
+  // 会话里只有一条用户消息：续跑是内部指令，不重复渲染用户气泡
+  const branch = backend.runs().find(r => r.key === run.key)!;
+  void branch;
+  // 设计 §4.1：续跑指令是内部事件，历史里允许存在但带前缀；真正的用户发送只有 1 条（渲染层按前缀折叠是切片 2）。
+  const userMsgs = (backend as any).index.history(run.key).entries.filter((e: any) => e.type === 'message' && e.message?.role === 'user');
+  const userTexts = userMsgs.map((e: any) => JSON.stringify(e.message.content));
+  expect(userTexts.filter((t: string) => !t.includes('orchestrator-continue'))).toEqual([JSON.stringify([{ type: 'text', text: '修复折叠侧栏' }])]);
+  expect(userTexts.filter((t: string) => t.includes('orchestrator-continue'))).toHaveLength(4);
+}, 60000);
+
+it.skipIf(!real)('orchestrator: pure Q&A only calls planner A once', async () => {
+  const script: Script = (_model, turnStart) => turnStart ? { deltas: [text('这是答案')], finish: 'stop' } : { deltas: [text('ok')], finish: 'stop' };
+  const { backend, requests, project } = await harness(script);
+  const run = await backend.connect({ cwd: project, trustProject: false, permission: 'ask', orchestrator: PAIR });
+  await backend.prompt(run.key, '这个函数是做什么的？', 'followUp');
+  await vi.waitFor(() => expect(backend.runs().find(r => r.key === run.key)?.orchestrator?.phase).toBe('done'), { timeout: 20000, interval: 100 });
+  expect(requests.map(r => r.model)).toEqual(['model-a']);
+  expect(backend.runs().find(r => r.key === run.key)!.orchestrator!.handoffs.map(h => h.reason)).toEqual(['no-plan']);
+}, 30000);
+
+it.skipIf(!real)('orchestrator: stop during execution cancels; no further handoff or model request', async () => {
+  // 规划 A 写清单；执行 B 的首请求被挂住直到测试放行，期间用户点停止。
+  let release: (() => void) | undefined;
+  const script: Script = (model, turnStart) => {
+    if (model === 'model-a' && turnStart) return { deltas: [planCall('plan-1', '第一步')], finish: 'tool_calls' };
+    return { deltas: [text('执行完成')], finish: 'stop' };
+  };
+  const { backend, requests, project } = await harness(script);
+  const run = await backend.connect({ cwd: project, trustProject: false, permission: 'ask', orchestrator: PAIR });
+  // 用一个在执行 B 首请求时阻塞的服务器变体：在 harness 之外不可注入，改为监听请求后立刻 stop。
+  void release;
+  await backend.prompt(run.key, '开始任务', 'followUp');
+  await vi.waitFor(() => expect(requests.some(r => r.model === 'model-b')).toBe(true), { timeout: 20000, interval: 50 });
+  await backend.stop(run.key);
+  await vi.waitFor(() => expect(backend.runs().find(r => r.key === run.key)?.status).toBe('idle'), { timeout: 20000, interval: 100 });
+  const after = requests.length;
+  await new Promise(r => setTimeout(r, 1500));
+  expect(requests.length).toBe(after); // 停止后零续跑
+  expect(backend.runs().find(r => r.key === run.key)!.orchestrator!.phase).toBe('cancelled');
+}, 30000);
+
+it.skipIf(!real)('orchestrator: two sessions in parallel never cross models', async () => {
+  // 会话 1 的规划者会写清单（走 A→B），会话 2 是纯问答（只走 A）；两者交错运行，模型请求按会话隔离。
+  const aTurns: Record<string, number> = {};
+  const script: Script = (model, turnStart, turn) => {
+    if (!turnStart) return { deltas: [text('ok')], finish: 'stop' };
+    if (model === 'model-a') { aTurns[model] = turn; return turn === 1 ? { deltas: [planCall('p', '步骤')], finish: 'tool_calls' } : { deltas: [text('验收通过')], finish: 'stop' }; }
+    return { deltas: [text('完成')], finish: 'stop' };
+  };
+  void aTurns;
+  const { backend, events, project, requests, waitSettled, settledCount } = await harness(script);
+  const a = await backend.connect({ cwd: project, trustProject: false, permission: 'ask', orchestrator: PAIR });
+  const b = await backend.connect({ cwd: project, trustProject: false, permission: 'ask', orchestrator: PAIR });
+  expect(b.key).not.toBe(a.key);
+  // 会话 1 走完整链路（复核 A 不改清单 → done）；会话 2 的规划者同样写清单，但用 reworkLimit 0 更快收口
+  await backend.prompt(a.key, '任务一', 'followUp');
+  await waitSettled(a.key, settledCount(a.key));
+  await backend.prompt(b.key, '任务二', 'followUp');
+  await vi.waitFor(() => expect(backend.runs().find(r => r.key === a.key)?.orchestrator?.phase).toBe('done'), { timeout: 30000, interval: 100 });
+  await vi.waitFor(() => expect(backend.runs().find(r => r.key === b.key)?.orchestrator?.phase).toBe('done'), { timeout: 30000, interval: 100 });
+  // 每个会话的 run 视图里，各阶段 activeRole 切换时 model 与角色一致（从 rpc set_model 后的 run 事件核对）
+  for (const key of [a.key, b.key]) {
+    const runs = events.filter((e: any) => e.type === 'run' && e.run.key === key && e.run.orchestrator).map((e: any) => e.run);
+    expect(runs.length).toBeGreaterThan(0);
+    for (const r of runs) expect(r.orchestrator.taskId.startsWith(key)).toBe(true);
+  }
+  // 硬断言：按请求体首条用户消息把模型请求归属到会话。会话一走 A→B→A（规划、执行、复核通过）；
+  // 会话二（脚本里 A 的第 2 个规划回合不写清单）只走 A。没有任何 B 请求带着会话二的历史。
+  const seqOf = (t: string) => requests.filter(r => r.firstUser.includes(t) && r.lastRole === 'user').map(r => r.model);
+  expect(seqOf('任务一')).toEqual(['model-a', 'model-b', 'model-a']);
+  expect(seqOf('任务二')).toEqual(['model-a']);
+}, 60000);
+
+it.skipIf(!real)('tool restore: leaving plan mode restores write tools in the same process (no restart)', async () => {
+  // 切片 0 坐实的缺口：plan 冷启动的 --tools 收窄在 setAccessMode('ask') 后不恢复，write 报 "Tool write not found"。
+  // 修复：desktop-policy 在 mode 离开 plan 时恢复注册表。此测试不装任何探针扩展，只靠产品扩展。
+  let aTurn = 0;
+  const script: Script = (model, turnStart) => {
+    if (!turnStart) return { deltas: [text('ok')], finish: 'stop' };
+    if (model === 'model-a') { aTurn += 1; return aTurn === 1 ? { deltas: [planCall('plan-1', '写文件')], finish: 'tool_calls' } : { deltas: [text('验收通过')], finish: 'stop' }; }
+    return { deltas: [{ role: 'assistant', tool_calls: [{ index: 0, id: 'w1', type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: 'result.txt', content: 'by-b' }) } }] }], finish: 'tool_calls' };
+  };
+  const { backend, events, project, requests } = await harness(script);
+  const run = await backend.connect({ cwd: project, trustProject: false, permission: 'plan', orchestrator: PAIR });
+  // 自动批准审批 select（desktop-policy 五选项第一项「允许」）
+  let hook: ((e: PiEvent) => void) | undefined;
+  const origEmit = (backend as any).emit as (e: PiEvent) => void;
+  (backend as any).emit = (e: PiEvent) => { origEmit(e); hook?.(e); };
+  hook = e => {
+    if (e.type === 'ui' && e.key === run.key && e.request.method === 'select') {
+      queueMicrotask(() => backend.respond(e.key, e.generation, { id: e.request.id, value: '允许' }));
+    }
+  };
+  await backend.prompt(run.key, '规划：创建 result.txt', 'followUp');
+  // 规划 A 写清单 → 编排切执行权限 + 执行 B → B 写文件 → 复核 A 验收通过 → done
+  await vi.waitFor(() => expect(backend.runs().find(r => r.key === run.key)?.orchestrator?.phase).toBe('done'), { timeout: 30000, interval: 100 });
+  const toolEnds = events.filter((e: any) => e.type === 'rpc' && e.key === run.key && String(e.event?.type) === 'tool_execution_end').map((e: any) => ({ tool: e.event.toolName, isError: e.event.isError, result: JSON.stringify(e.event.result).slice(0, 120) }));
+    expect(fs.readFileSync(path.join(project, 'result.txt'), 'utf8')).toBe('by-b');
+  expect(events.some((e: any) => e.type === 'rpc' && String(e.event?.type) === 'tool_execution_end' && JSON.stringify(e.event).includes('Tool write not found'))).toBe(false);
+  // 规划/复核阶段广播的工具集仍只读（策略扩展 narrowToPlan 收窄 active 集），执行阶段含 write
+  const toolsByRole = requests.map(r => ({ model: r.model, lastRole: r.lastRole, tools: r.tools }));
+  expect(toolsByRole.filter(r => r.model === 'model-a' && r.lastRole === 'user').every(r => !r.tools.includes('write'))).toBe(true);
+  expect(toolsByRole.filter(r => r.model === 'model-b' && r.lastRole === 'user').every(r => r.tools.includes('write'))).toBe(true);
+}, 60000);
