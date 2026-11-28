@@ -9,6 +9,18 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 #### Fixed
 
+- **Sending `/goal` no longer leaves the original text in the composer**: the command starts its own drafting turn, yet the composer still got the text back as if the command had swallowed it. The text now stays cleared when a command starts a turn of its own; commands that swallow the text without starting a turn (such as a bare `/plan`) still return it for editing.
+
+### 中文
+
+#### 修复
+
+- **发送 `/goal` 后输入框不再残留原文**：`/goal` 会自行启动一轮目标起草，但输入框仍按「命令吞掉了文字」把原文退了回去。现在命令自己启动回合时输入框保持清空；吞掉文字却不启动回合的命令（如无参 `/plan`）仍照旧把文字退回供修改。
+
+### English
+
+#### Fixed
+
 - **A failed in-app update can no longer damage the copy you are actually running**: when the update flow hit an error, it used to unpack the downloaded archive straight into the folder that holds the running app, so a partial extraction could erase the installed copy — on this machine it left only `Contents/Resources` behind (758 MB → 493 MB) and reported `ENOTDIR … rmdir app.asar`. The archive is now unpacked into its own temporary staging folder, the new bundle is checked for `Info.plist` and the `Contents/MacOS` executable before anything is swapped, and any failure leaves the installed version untouched with a readable "extraction failed (your current version is unaffected)" message. Leftover staging folders from earlier attempts are cleaned up at launch, and the failure dialog now offers a button to open the release page.
 
 ### 中文
