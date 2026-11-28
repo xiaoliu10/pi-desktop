@@ -29,6 +29,20 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 - **自动更新失败不会再损坏你正在用的那份应用**：此前更新流程把下载的更新包直接解压到「运行中应用所在的目录」，所以一旦解压中途出错，损坏就发生在现役旧版本里——本机实测旧包被删到只剩 `Contents/Resources`（758MB → 493MB），并报出 `ENOTDIR … rmdir app.asar`。现在解压改到独立的临时暂存目录，换包前先校验新包是否带有 `Info.plist` 与 `Contents/MacOS` 可执行文件，任何失败都不动现役版本，并给出可读的「解压更新包失败（旧版本未受影响）」提示。历史遗留的暂存目录会在启动时清理，失败弹窗也新增了「打开 release 页」按钮。
 
+### English
+
+#### Fixed
+
+- **New sessions no longer silently fall back to the global provider in projects that configure their own**: if a project sets `defaultProvider`/`defaultModel` in `<project>/.pi/settings.json`, pi itself honors it — but the composer used to display the global default for a new task, and any model picked there stuck to that project for the rest of the app's lifetime, getting pushed over pi's project default on every new session (a live project got switched to the global provider this way and kept running on it until manually fixed). The composer now shows the project-level default (with a small "project default" badge, same lookup order as pi), and a model picked on the new-task page applies only to the session it creates instead of every future one.
+- **The first message of a new session now confirms the model before it is sent**: Desktop connects new sessions with `pi --no-approve`, which ignores project-level settings — so a project's own `defaultProvider`/`defaultModel` could differ from what the session actually runs (same model id under a different provider is the sneakiest case). Before the first prompt goes out, the project's expected model and the session's actual model are compared in full and both shown; after you confirm, only that session is switched (verified by reading the model back from pi) and only then is the message sent. Cancelling, a failed switch, navigating away, duplicate submits, or reconnecting cannot slip the message past the confirmation, and your draft is kept. Project trust is never changed and project resources are never auto-authorized.
+
+### 中文
+
+#### 修复
+
+- **配置了项目级供应商的项目，新建会话不再被静默切到全局供应商**：项目在 `<项目>/.pi/settings.json` 里配置 `defaultProvider`/`defaultModel` 时，pi 内核本来就会遵循；但输入框此前给新任务显示的是全局默认，且在那里选过一次的模型会在应用的整个生命周期里粘住，之后每个新建会话都会被下发、顶掉 pi 的项目级默认（实际项目就这样被切到全局供应商并一直错用，直到手工切回）。现在输入框按与 pi 相同的顺序显示项目级默认（带「项目默认」小徽标），新任务页选的模型只作用于由它创建的那个会话，不再粘滞。
+- **新建会话的首条消息发送前会先确认模型**：Desktop 新建会话走 `pi --no-approve`，会忽略项目级设置——项目自己配的 `defaultProvider`/`defaultModel` 可能与会话实际使用的模型不一致（同 id 不同 provider 最隐蔽）。首条消息下发前，会把项目期望模型与会话实际模型完整比较并同时显示；你确认后只切换这一个会话（以 pi 回读一致为准），成功后才发送。取消、切换失败、导航切走、重复提交或重连都不能把消息绕过确认发出去，草稿保留。不改变项目 trust，也不自动授权项目资源。
+
 ## [0.1.57] - 2026-11-27
 
 ### English

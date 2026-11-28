@@ -493,3 +493,49 @@ it('re-registers wiped package registrations after the pi process exits', async 
  // child exit -> closed -> repairPackages 必须把注册补回
  await vi.waitFor(()=>{const s=JSON.parse(fs.readFileSync(path.join(root,'settings.json'),'utf8'));expect(s.packages).toContain('npm:pi-web-access');},{timeout:5000,interval:100});
 });
+
+it('gates ordinary Desktop first prompts against the RPC model without trusting project resources', async () => {
+ const { root, backend } = setup();
+ fs.mkdirSync(path.join(root, '.pi'));
+ fs.writeFileSync(path.join(root, '.pi/settings.json'), JSON.stringify({ defaultProvider: 'test', defaultModel: 'fake-model' }));
+ const view = await backend.connectInteractive({ cwd: root, permission: 'ask', trustProject: false });
+ expect(view.firstPromptModel).toEqual({ provider: 'test', id: 'fake-model' });
+ expect(vi.mocked(childProcess.spawn).mock.lastCall?.[1]).toContain('--no-approve');
+ await expect(backend.prompt(view.key, 'bypass', 'followUp')).rejects.toThrow();
+ const client = (backend as any).get(view.key).client;
+ const request = client.request.bind(client);
+ const spy = vi.spyOn(client, 'request').mockImplementation((cmd, ...args) => cmd === 'get_state' ? Promise.resolve({ model: { provider: 'wrong', id: 'fake-model' } }) : request(cmd, ...args));
+ await expect(backend.model(view.key, 'test', 'fake-model', view.generation)).rejects.toThrow();
+ expect(await request('prompt_log')).toEqual([]);
+ spy.mockRestore();
+ // 正路径：set_model + get_state 回读一致 → model() 成功，prompt 带 firstPrompt 放行并清除要求。
+ const switched = await backend.model(view.key, 'test', 'fake-model', view.generation);
+ expect(switched.model).toMatchObject({ provider: 'test', id: 'fake-model' });
+ expect(await backend.prompt(view.key, 'go', 'followUp', undefined, false, { provider: 'test', id: 'fake-model', generation: view.generation })).toBe('started');
+ expect(backend.runs().find(r => r.key === view.key)?.firstPromptModel).toBeUndefined();
+ expect((await request('prompt_log')).at(-1).message).toBe('go');
+ // 要求清除后，普通 prompt 不再需要 firstPrompt 参数。
+ await backend.prompt(view.key, 'second', 'followUp');
+ expect((await request('prompt_log')).at(-1).message).toBe('second');
+});
+
+it('keeps the unsent first-prompt model requirement across eviction and reconnect, and never attaches it to existing history', async () => {
+ const { root, index, backend } = setup();
+ fs.mkdirSync(path.join(root, '.pi'));
+ fs.writeFileSync(path.join(root, '.pi/settings.json'), JSON.stringify({ defaultProvider: 'test', defaultModel: 'fake-model' }));
+ const view = await backend.connectInteractive({ cwd: root, permission: 'ask', trustProject: false });
+ expect(view.firstPromptModel).toEqual({ provider: 'test', id: 'fake-model' });
+ backend.close(view.key);
+ // 腾位/断开后重连同一未发送会话：要求仍在，取消确认不能靠重连绕过。
+ const reopened = await backend.connectInteractive({ sourceKey: view.key, cwd: root, permission: 'ask', trustProject: false });
+ expect(reopened.firstPromptModel).toEqual({ provider: 'test', id: 'fake-model' });
+ expect(reopened.key).toBe(view.key);
+ backend.close(reopened.key);
+ // 已有历史的会话不获得要求：项目有默认 ≠ 每个旧会话都要确认。
+ const cli = path.join(root, 'cli.jsonl');
+ fs.writeFileSync(cli, JSON.stringify({ type: 'session', version: 3, id: 'cli', cwd: root }) + '\n' + JSON.stringify({ type: 'message', id: 'm1', message: { role: 'user', content: 'history' } }) + '\n');
+ const session = index.scan().find(s => s.path === fs.realpathSync(cli))!;
+ const plain = await backend.connectInteractive({ sourceKey: session.key, cwd: root, permission: 'ask', trustProject: false });
+ expect(plain.firstPromptModel).toBeUndefined();
+ await backend.prompt(plain.key, 'plain send', 'followUp');
+});

@@ -46,6 +46,7 @@ export interface PiHistory { session: PiSession; entries: PiEntry[]; branch: PiE
 export interface PiResource { id: string; name: string; kind: string; path: string; scope: 'user' | 'project'; status: 'discovered' | 'callable' | 'disabled' | 'missing' | 'error'; detail: string }
 export interface PiCommand { name: string; description?: string; source?: string; path?: string }
 export interface PiModel { id: string; name: string; provider: string; reasoning?: boolean; input?: string[] }
+export type ModelIdentity = Pick<PiModel, 'provider' | 'id'>;
 export interface PiUiRequest { id: string; method: string; title?: string; message?: string; options?: string[]; placeholder?: string; prefill?: string; timeout?: number; [key: string]: unknown }
 /** Host-owned outer groups. CLI auto_retry_* attempt/maxAttempts remain separate. */
 export interface PiRetryGroup {
@@ -56,7 +57,10 @@ export interface PiRetryGroup {
   delayMs?: number; nextRetryAt?: number; error?: string;
 }
 export interface PiModelRefresh { status: 'pending' | 'refreshing' | 'refreshed' | 'error'; count?: number; message?: string }
-export interface PiRun { /** Actual history file after fork; key remains the stable runtime/event identity. */ historyKey?: string; modelRefresh?: PiModelRefresh; sidecarOf?: string; retryGroup?: PiRetryGroup; queue?: {text: string; behavior: 'steer' | 'followUp'; images?: PiImage[]; pendingSync?: boolean}[]; pendingModel?: { provider: string; id: string }; pendingThinking?: ThinkingLevel; thinkingLevel?: ThinkingLevel; thinkingLevels?: ThinkingLevel[]; planReady?: boolean; accessMode?: AccessMode; executionMode?: Exclude<AccessMode, 'plan'>; timing?: { startedAt: number; endedAt?: number }; compacting?: boolean; key: string; generation: string; cwd: string; file: string; status: 'starting' | 'idle' | 'running' | 'stopping' | 'error'; /** starting 期的子阶段：loading=会话历史加载中（大会话可长达数分钟），就绪后置 undefined。 */ stage?: 'loading'; model?: PiModel; models: PiModel[]; commands: PiCommand[]; pending: number; error?: string; contextDetails?: import('./context-details').ContextDetails; contextUsage?: { tokens: number; contextWindow: number; percent: number }; stats?: PiSessionStats; /** 该会话仍在运行的子代理数（主进程从 agentDir/subagents 快照聚合）：侧栏会话行的菊花据此在主 run 结束后继续转，避免用户误以为任务已结束。 */ runningSubagents?: number; /** 输出速度采样快照（当前连接内有效完成调用累计）；断开/重连后置 undefined 显示 —。与 stats 独立，避免被 refreshContextUsage 的 stats 快照覆盖。 */ outputPerformance?: PiOutputPerformance }
+export interface PiRun {
+  /** Model required at the first interactive prompt. Cleared after pi accepts it. */
+  firstPromptModel?: ModelIdentity;
+  /** Actual history file after fork; key remains the stable runtime/event identity. */ historyKey?: string; modelRefresh?: PiModelRefresh; sidecarOf?: string; retryGroup?: PiRetryGroup; queue?: {text: string; behavior: 'steer' | 'followUp'; images?: PiImage[]; pendingSync?: boolean}[]; pendingModel?: { provider: string; id: string }; pendingThinking?: ThinkingLevel; thinkingLevel?: ThinkingLevel; thinkingLevels?: ThinkingLevel[]; planReady?: boolean; accessMode?: AccessMode; executionMode?: Exclude<AccessMode, 'plan'>; timing?: { startedAt: number; endedAt?: number }; compacting?: boolean; key: string; generation: string; cwd: string; file: string; status: 'starting' | 'idle' | 'running' | 'stopping' | 'error'; /** starting 期的子阶段：loading=会话历史加载中（大会话可长达数分钟），就绪后置 undefined。 */ stage?: 'loading'; model?: PiModel; models: PiModel[]; commands: PiCommand[]; pending: number; error?: string; contextDetails?: import('./context-details').ContextDetails; contextUsage?: { tokens: number; contextWindow: number; percent: number }; stats?: PiSessionStats; /** 该会话仍在运行的子代理数（主进程从 agentDir/subagents 快照聚合）：侧栏会话行的菊花据此在主 run 结束后继续转，避免用户误以为任务已结束。 */ runningSubagents?: number; /** 输出速度采样快照（当前连接内有效完成调用累计）；断开/重连后置 undefined 显示 —。与 stats 独立，避免被 refreshContextUsage 的 stats 快照覆盖。 */ outputPerformance?: PiOutputPerformance }
 /** Provider-reported output tokens paired with measured durations in this connection only. */
 export interface PiOutputPerformance { tokens: number; ms: number; calls: number }
 export interface PiSessionStats { tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number }; cost?: number; totalMessages?: number; toolCalls?: number }
@@ -171,12 +175,12 @@ export interface LocalPiApi extends importSettingsApi {
   searchSession(key: string, query: string, opts?: { limit?: number }): Promise<PiSearchResult>;
   sessionOutline(key: string): Promise<PiOutline>;
   resources(cwd?: string): Promise<PiResource[]>;
-  connect(input: { sourceKey?: string; cwd?: string; trustProject: boolean; permission: AccessMode; executionMode?: Exclude<AccessMode, 'plan'> }): Promise<PiRun>;
+  connect(input: { selectedModel?: ModelIdentity; sourceKey?: string; cwd?: string; trustProject: boolean; permission: AccessMode; executionMode?: Exclude<AccessMode, 'plan'> }): Promise<PiRun>;
   sidecarEnsure(mainKey: string): Promise<{ key: string; run: PiRun }>;
   sidecarBinding(mainKey: string): Promise<string | undefined>;
   runs(): Promise<PiRun[]>;
   /** 返回 pi 的 prompt disposition：'started'（已开始 run）/ 'queued'（已排队）/ 'handled'（扩展命令吞掉全部文字，无 run 无事件）。 */
-  prompt(key: string, text: string, behavior: 'steer' | 'followUp', images?: PiImage[]): Promise<string | undefined>;
+  prompt(key: string, text: string, behavior: 'steer' | 'followUp', images?: PiImage[], firstPrompt?: ModelIdentity & { generation: string }): Promise<string | undefined>;
   /** 手动压缩会话上下文（内置 /compact：pi RPC 专用 compact 命令，get_commands 不含内置命令）。 */
   compact(key: string, customInstructions?: string): Promise<{ summary: string; tokensBefore?: number }>;
   /** 内置 /reload：重启 pi 并重连同一会话（历史完整保留），等效热重载扩展/skills/prompts/主题。 */
@@ -197,7 +201,7 @@ export interface LocalPiApi extends importSettingsApi {
   close(key: string): Promise<void>;
   refresh(key: string): Promise<PiRun>;
   setAccessMode(key: string, mode: AccessMode): Promise<PiRun>;
-  model(key: string, provider: string, modelId: string): Promise<void>;
+  model(key: string, provider: string, modelId: string, generation?: string): Promise<PiRun>;
   respond(key: string, generation: string, response: { id: string; value?: string; confirmed?: boolean; cancelled?: boolean }): Promise<void>;
   /** 编辑已发送消息：pi fork RPC 把会话树截断回该条目，返回被编辑消息的原文。 */
   forkMessage(key: string, entryId: string): Promise<string>;
@@ -271,6 +275,8 @@ export interface LocalPiApi extends importSettingsApi {
   onTerminalExit(listener: (event: import('./terminal').TerminalExitEvent) => void): () => void;
   /** Shared-config writes: pi reads the same settings.json / models.json. */
   modelDefaultSave(input: { provider?: string; model?: string }): Promise<PiModelCatalog>;
+  /** 项目级默认模型（<cwd>/.pi/settings.json 的 defaultProvider/defaultModel），只读；无则 undefined。 */
+  modelProjectDefault(cwd: string): Promise<{ provider: string; model: string } | undefined>;
   modelProviderSave(provider: PiModelProviderDraft): Promise<PiModelCatalog>;
   modelProviderAuthSave(input: { id: string; apiKey?: string; clear?: boolean }): Promise<PiModelCatalog>;
   modelProviderRemove(id: string): Promise<PiModelCatalog>;
