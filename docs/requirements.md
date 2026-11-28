@@ -459,7 +459,20 @@
 
 **状态**：已修复，单测红→绿 + 破坏性验证通过，待发版验收。
 
-**回归触发**：改 `backend.ts` 的 `compaction_start`/`compaction_end` 分支、`settleAfterCompact`、`compact()` 的异常分支；pi 改为手动压缩也发 `agent_settled` 时可简化但不得删除收口。### R-render-11　工作面板宽度上限随窗口宽度，浏览器放得下桌面版网页
+**回归触发**：改 `backend.ts` 的 `compaction_start`/`compaction_end` 分支、`settleAfterCompact`、`compact()` 的异常分支；pi 改为手动压缩也发 `agent_settled` 时可简化但不得删除收口。
+
+### R-session-08　扩展命令启动了自己的回合时，输入框不残留已发出的原文
+
+**需求**：pi 对扩展命令（`/goal`、`/plan` 等）执行后统一回 `disposition: handled`，但语义分两种：① 命令把文字吞掉且不产生回合（`/plan` 无参 toggle），文字应退回输入框供修改；② 命令自己 `sendUserMessage` 启动了回合（pi-goal-x 的 `/goal`：把需求写进草稿并开启规划），原文已经是该回合的种子，再退回就是「goal 发出去了，输入框里还留着原文」（用户 2026-11-28 截图实报）。
+
+**验收**：
+- `handled` 应答到达时，若本会话当前回合归属就是这次发送（`agent_start` 先于 `handled` 到达），输入框与 store 草稿保持为空，不提示「文字已退回输入框」，计时与乐观气泡保留交给真实回合收口。
+- 命令未启动回合时既有行为不变：撤乐观气泡与计时，原文与附件退回归属会话的输入框并提示。
+- 回归：`tests/slash-command-handled.test.ts`（store 层两种来源）、`tests/goal-draft-cleared.browser.cjs`（真实 Composer：`/goal` 发送后输入框为空，`/plan` 仍退回文字）。
+
+**状态**：已修复，单测与真实浏览器红→绿，待发版验收。
+
+**回归触发**：改 `adapter.ts` 的 `send()` 中 `disposition === 'handled'` 分支；pi 改变扩展命令的 `disposition` 约定，或 pi-goal-x 改变 `/goal` 的启动方式（不再 `sendUserMessage`）时重新判定两种来源。### R-render-11　工作面板宽度上限随窗口宽度，浏览器放得下桌面版网页
 
 **需求**：工作面板（变更/文件/浏览器/辅助对话/会议共用的右侧面板）宽度上限不再写死 700px——1920 宽窗口下面板拖到 700 就到头，桌面版网页（min-width 1000+，如百度）在浏览器 tab 必然横向溢出（用户 2026-11-13 报「浏览器大小不对」）。上限改为 `max(700, 60% 窗口宽)`，随窗口 resize 动态生效；窗口缩小时已保存宽度自动回钳，对话区不被挤没（≤1180px 时 workbench 为绝对定位浮层，不受挤压）。
 
@@ -645,6 +658,29 @@
 
 ---
 
+## 更新域（update）
+
+### R-update-01　自动换包不得损坏正在使用的旧版本；解压只在独立暂存目录进行
+
+**需求**：应用内更新（mac 自动换包）失败时，磁盘上正在运行的旧版本必须一个字节都不变；解压必须发生在与旧包隔离的暂存目录，换包前先校验新包结构完整，换位失败回滚旧包。
+
+**背景（2026-11-08 实机事故）**：0.1.46 自动更新弹「更新失败」，伴随 `ENOTDIR: not a directory, rmdir '…/PI Desktop.app.update-old/Contents/Resources/app.asar'`。旧实现把更新 zip **直接解到 `dirname(bundle)`**——也就是正在使用的 `release/mac-arm64/`；ditto 的目录合并一旦发生错误（权限、校验、磁盘、压缩流异常），错误就地发生在现役旧包里，本机实测旧包被删到只剩 `Contents/Resources`（758MB → 493MB）。同时旧工作目录命名不匹配启动清理的前缀，残留无人清理。
+
+**验收**：
+- 解压在系统临时目录的独立暂存目录完成（`os.tmpdir()`），**绝不落在 bundle 父目录内**；解压失败时旧包目录列表与内容完全不变，且不产生 `.update-old`。
+- 解压失败必须抛出可读的「解压更新包失败（旧版本未受影响）：<ditto 首行>」，不再把原始 errno 直接甩给用户。
+- 换包前校验新包结构：缺 `Contents/Info.plist` 或缺 `Contents/MacOS` 可执行文件 → 判为不完整包，拒绝换包并保留旧包。
+- 换位失败回滚旧包（既有行为）；旧包挪走用原子 rename。
+- 启动清理同时清掉历史版本在 bundle 父目录留下的 `.pi-update-work-*` 残留。
+- 失败弹窗提供「打开 release 页」按钮（有可用 release url 时），不必只能关闭。
+- 回归：`tests/update-swap-isolation.test.ts`（解压错误不碰旧包、不完整包拒绝、暂存不在旧包目录、残留清理）、`tests/update-apply.test.ts`（正常换位/无 bundle/回滚/旧包残留）。
+
+**状态**：本 PR 修复，待发版验收。
+
+**回归触发**：改 `update-apply.ts` 的解压目标、暂存目录位置、完整性校验、换位/回滚顺序；改 `index.ts` 的 `updateApply` 流程或 `cleanupOldBundle`/`cleanupSwapResidue` 调用点；升级 Electron 或 macOS 时重跑 `tests/update-swap-isolation.test.ts`（ditto 行为随系统变化）。
+
+---
+
 ## 升级回归总表
 
 升级 pi / pi-subagents / CCR / Electron 前，按下表核对相关需求：
@@ -658,6 +694,7 @@
 | Electron | 全部渲染/IO 需求 | 进程模型、IPC 行为 |
 | Electron / 改 CSP | R-render-02, R-render-01 | webSecurity 与 img-src 处理变化（blob URL 图片会静默裂图） |
 | Electron / 改 getUserMedia/权限 | R-meeting-01 | MediaRecorder、麦克风权限与 keep-alive 插槽行为 |
+| macOS（ditto/解压行为） | R-update-01 | 解压合并语义、ENOTDIR 路径随系统变化；换包安全依赖独立暂存目录与完整性校验 |
 
 **升级前必做**：读本文 → 对照"上游依赖"列出的 issue 状态 → 若上游已发新版，先在本机隔离测相关需求 → 通过才合并到 Desktop。
 

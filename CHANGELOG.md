@@ -9,6 +9,30 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 #### Fixed
 
+- **Sending `/goal` no longer leaves the original text in the composer**: the command starts its own drafting turn, yet the composer still got the text back as if the command had swallowed it. The text now stays cleared when a command starts a turn of its own; commands that swallow the text without starting a turn (such as a bare `/plan`) still return it for editing.
+
+### 中文
+
+#### 修复
+
+- **发送 `/goal` 后输入框不再残留原文**：`/goal` 会自行启动一轮目标起草，但输入框仍按「命令吞掉了文字」把原文退了回去。现在命令自己启动回合时输入框保持清空；吞掉文字却不启动回合的命令（如无参 `/plan`）仍照旧把文字退回供修改。
+
+### English
+
+#### Fixed
+
+- **A failed in-app update can no longer damage the copy you are actually running**: when the update flow hit an error, it used to unpack the downloaded archive straight into the folder that holds the running app, so a partial extraction could erase the installed copy — on this machine it left only `Contents/Resources` behind (758 MB → 493 MB) and reported `ENOTDIR … rmdir app.asar`. The archive is now unpacked into its own temporary staging folder, the new bundle is checked for `Info.plist` and the `Contents/MacOS` executable before anything is swapped, and any failure leaves the installed version untouched with a readable "extraction failed (your current version is unaffected)" message. Leftover staging folders from earlier attempts are cleaned up at launch, and the failure dialog now offers a button to open the release page.
+
+### 中文
+
+#### 修复
+
+- **自动更新失败不会再损坏你正在用的那份应用**：此前更新流程把下载的更新包直接解压到「运行中应用所在的目录」，所以一旦解压中途出错，损坏就发生在现役旧版本里——本机实测旧包被删到只剩 `Contents/Resources`（758MB → 493MB），并报出 `ENOTDIR … rmdir app.asar`。现在解压改到独立的临时暂存目录，换包前先校验新包是否带有 `Info.plist` 与 `Contents/MacOS` 可执行文件，任何失败都不动现役版本，并给出可读的「解压更新包失败（旧版本未受影响）」提示。历史遗留的暂存目录会在启动时清理，失败弹窗也新增了「打开 release 页」按钮。
+
+### English
+
+#### Fixed
+
 - **New sessions no longer silently fall back to the global provider in projects that configure their own**: if a project sets `defaultProvider`/`defaultModel` in `<project>/.pi/settings.json`, pi itself honors it — but the composer used to display the global default for a new task, and any model picked there stuck to that project for the rest of the app's lifetime, getting pushed over pi's project default on every new session (a live project got switched to the global provider this way and kept running on it until manually fixed). The composer now shows the project-level default (with a small "project default" badge, same lookup order as pi), and a model picked on the new-task page applies only to the session it creates instead of every future one.
 - **The first message of a new session now confirms the model before it is sent**: Desktop connects new sessions with `pi --no-approve`, which ignores project-level settings — so a project's own `defaultProvider`/`defaultModel` could differ from what the session actually runs (same model id under a different provider is the sneakiest case). Before the first prompt goes out, the project's expected model and the session's actual model are compared in full and both shown; after you confirm, only that session is switched (verified by reading the model back from pi) and only then is the message sent. Cancelling, a failed switch, navigating away, duplicate submits, or reconnecting cannot slip the message past the confirmation, and your draft is kept. Project trust is never changed and project resources are never auto-authorized.
 
