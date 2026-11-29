@@ -41,7 +41,7 @@ import { toDataUrlForDownload } from '../../shared/image-download';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../replica/Icons';
 import { loadWorkspacePromptHistory, recordWorkspacePrompt, workspacePromptHistory } from '../replica/workspace-prompt-history';
-import { canEnterOrchestrator, composerModelId, ORCHESTRATOR_MENU_ID, isOrchestratorDraft, orchestratorModelLocked, composerOwnerKeyOf, readComposerLiveDraft, writeComposerDraftText } from './adapter';
+import { preferredOrchestratorPair, canEnterOrchestrator, composerModelId, ORCHESTRATOR_MENU_ID, isOrchestratorDraft, orchestratorModelLocked, composerOwnerKeyOf, readComposerLiveDraft, writeComposerDraftText } from './adapter';
 import { replicaLabels } from '../replica/i18n';
 import { Sidebar } from '../replica/shell/Sidebar';
 import { ResizeHandle, usePanelWidth } from '../replica/shell/ResizeHandle';
@@ -375,7 +375,9 @@ export default function PiReplicaApp() {
   const effectivePlanDoc=planDoc??synthesizedPlan;
   const pairedRun = Boolean(run?.orchestratorPair || run?.orchestrator);
   const orchestratorSelected = pairedRun || isOrchestratorDraft(s);
-  const pair = run?.orchestratorPair ?? s.desktopPreferences?.orchestratorPair;
+  const projectCwd = s.selectedKey ? cwd : s.draftCwd;
+  const preferredPair = preferredOrchestratorPair(s.desktopPreferences, projectCwd);
+  const pair = run?.orchestratorPair ?? preferredPair;
   const modelGroups = useMemo(() => {
     const groups = run ? groupModels(run) : (s.catalog?.providers ?? []).map(p => ({
       provider: p.id, models: p.models.map(m => ({ id: `${p.id}/${m.id}`, name: m.name || m.id })),
@@ -907,6 +909,19 @@ export default function PiReplicaApp() {
           providerForm={providerForm}
           defaultProvider={s.catalog?.defaultProvider}
           defaultModel={s.catalog?.defaultModel}
+          orchestratorProject={projectCwd}
+          projectPair={projectCwd && s.desktopPreferences?.orchestratorProjectPairs && Object.hasOwn(s.desktopPreferences.orchestratorProjectPairs, projectCwd) ? preferredPair : undefined}
+          onSaveProjectPair={async pair => {
+            if (!projectCwd) throw new Error('请先选择项目。');
+            await window.localPi.saveDesktopSettings({ orchestratorProjectPair: { cwd: projectCwd, pair } });
+            usePiStore.setState(state => {
+              if (!state.desktopPreferences) return {};
+              const pairs = { ...state.desktopPreferences.orchestratorProjectPairs };
+              if (pair) pairs[projectCwd] = pair;
+              else delete pairs[projectCwd];
+              return { desktopPreferences: { ...state.desktopPreferences, orchestratorProjectPairs: pairs } };
+            });
+          }}
           orchestratorPair={s.desktopPreferences?.orchestratorPair}
           onSaveOrchestratorPair={async pair => {
             await window.localPi.saveDesktopSettings({ orchestratorPair: pair });

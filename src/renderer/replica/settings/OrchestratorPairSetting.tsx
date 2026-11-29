@@ -6,6 +6,7 @@ import { isAvailable } from './thinking-level-chips';
 
 interface Props {
   pair?: OrchestratorPair;
+  project?: string;
   providers: ProviderCardData[];
   onSave: (pair: OrchestratorPair | null) => Promise<void>;
 }
@@ -15,12 +16,13 @@ export function OrchestratorPairSetting(props: Props) {
   const { pair } = props;
   return <div className="pi-settingrow">
     <div className="pi-settingrow__text">
-      <div className="pi-settingrow__title">Orchestrator 双模型编排</div>
+      <div className="pi-settingrow__title">{props.project ? '项目编排配对' : 'Orchestrator 双模型编排（全局）'}</div>
+      {props.project && <div className="pi-settingrow__desc">{props.project}</div>}
       <div className="pi-settingrow__desc">{pair
         ? `${formatModel(pair.planner)} → ${formatModel(pair.executor)} · 最多返工 ${pair.reworkLimit} 次`
-        : '尚未配置规划者和执行者'}</div>
+        : props.project ? '使用全局配对' : '尚未配置规划者和执行者'}</div>
     </div>
-    <button type="button" className="pi-btn pi-btn--outline" onClick={() => setOpen(true)}>配置编排配对</button>
+    <button type="button" className="pi-btn pi-btn--outline" onClick={() => setOpen(true)}>{props.project ? '配置项目配对' : '配置编排配对'}</button>
     {open && <PairEditor {...props} onClose={() => setOpen(false)} />}
   </div>;
 }
@@ -62,7 +64,7 @@ function RoleFields({ label, options, value, onChange }: {
   </>;
 }
 
-function PairEditor({ pair, providers, onSave, onClose }: Props & { onClose: () => void }) {
+function PairEditor({ pair, project, providers, onSave, onClose }: Props & { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [planner, setPlanner] = useState(pair?.planner);
   const [executor, setExecutor] = useState(pair?.executor);
@@ -88,9 +90,10 @@ function PairEditor({ pair, providers, onSave, onClose }: Props & { onClose: () 
   };
   return <dialog ref={dialog} className="pi-provider-dialog" aria-labelledby="pi-orchestrator-pair-title"
     onCancel={e => { e.preventDefault(); if (!saving) onClose(); }}>
-    <header className="pi-provider-dialog__header"><h2 id="pi-orchestrator-pair-title">编排配对</h2></header>
+    <header className="pi-provider-dialog__header"><h2 id="pi-orchestrator-pair-title">{project ? '项目编排配对' : '编排配对'}</h2></header>
     <form className="pi-providerform" onSubmit={e => { e.preventDefault(); if (!saving && valid) void persist(draft); }}>
       <fieldset disabled={saving}>
+        {project && <p className="pi-providerform__hint">{project}</p>}
         {!options.length && <p className="pi-providerform__hint">目录中没有可用模型，请先配置提供商或刷新模型目录。</p>}
         <RoleFields label="规划者" options={options} value={planner} onChange={setPlanner} />
         <RoleFields label="执行者" options={options} value={executor} onChange={setExecutor} />
@@ -99,7 +102,7 @@ function PairEditor({ pair, providers, onSave, onClose }: Props & { onClose: () 
       </fieldset>
       {error && <em className="pi-providerform__err" role="alert">{error}</em>}
       <div className="pi-providerform__actions">
-        {pair && <button type="button" className="pi-btn pi-btn--danger" disabled={saving} onClick={() => void persist(null)}>清除配对</button>}
+        {pair && <button type="button" className="pi-btn pi-btn--danger" disabled={saving} onClick={() => void persist(null)}>{project ? '恢复使用全局配对' : '清除配对'}</button>}
         <button type="button" className="pi-btn pi-btn--outline" disabled={saving} onClick={onClose}>取消</button>
         <button type="submit" className="pi-btn pi-btn--primary" disabled={saving || !valid}>保存</button>
       </div>

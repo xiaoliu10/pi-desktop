@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- Configure a separate Orchestrator planner and executor for each project in Settings → Models. A project with its own pair uses it for both new and existing conversations. An unavailable project model stops the call.
+
+### 中文
+
+- 在「设置 → 模型」为每个项目单独配置 Orchestrator 规划者和执行者。新会话和已有会话都使用项目配对，项目模型不可用时停止调用。
+
 ## [0.1.60] - 2026-11-29
 
 ### English

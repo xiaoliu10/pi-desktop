@@ -25,6 +25,7 @@ import { AsyncSubagentActivity, type SubagentActivity } from './async-subagent-a
 import { subagentAsyncRoot } from './subagent-snapshots';
 import { loadContinuations, recordContinuation, resolveContinuation, saveContinuations } from './session-continuations';
 import { OrchestratorMachine, PLAN_TOOL_NAME } from './orchestrator';
+import { readProjectOrchestratorPair } from './settings-service';
 import { isOrchestratorPair, type OrchestratorPair } from '../../shared/orchestrator';
 /** prompt 出栈前登记的图片 sidecar：pi 的 queue_update 只回文本，权威队列到达后
  *  按 文本+behavior+出现次序 把图接回。at 用于过期清理（暂存一直未被任何 queue_update
@@ -70,6 +71,11 @@ function isThirdPartyAskNative(req: PiUiRequest): boolean {
 }
 
 interface Running { firstPromptSending?: boolean; modelRefreshReady?: boolean; modelRefreshRevision?: number; modelRefreshDone?: number; modelRefreshTask?: Promise<PiModelRefresh>; modelRefreshWork?: ModelRefreshWork; modelRefreshUncertain?: boolean; modelSwitching?: number; recheckTimer?: ReturnType<typeof setTimeout>; stopQueueSnapshot?: QueuedInput[]; settlement?: { token: string; timer: ReturnType<typeof setTimeout> }; activity: number; /** 假 running 自愈用：全部 pi 事件计数与最近事件时刻 */ eventCount: number; lastEventAt: number; verifying?: boolean; promptSequence: number; retryUncertain: boolean; stopUnconfirmed: boolean; retry: RetryGroups; retryReady: boolean; retryEntryId?: string; deferredQueue: QueuedInput[]; stopEpoch: number; policyReady: boolean; client: PiRpcClient; view: PiRun; input: { cwd: string; trustProject: boolean; permission: AccessMode; executionMode?: Exclude<AccessMode, 'plan'>; file: string; origin: string; sidecarOf?: string; systemPrompt?: string; tools?: string[]; model?: string; orchestrator?: OrchestratorPair }; /** Orchestrator 编排：配对、状态机、当前任务与本回合清单工具计数。 */ orchestrator?: { machine: OrchestratorMachine; taskId?: string; planToolCalls: number; dispatching?: boolean; userMode: AccessMode; awaitingRevision?: number; ended?: boolean; turnError?: string }; dialogs: Map<string, { timer?: ReturnType<typeof setTimeout>; method: string; request: PiUiRequest }>; /** 第三方 ask 插件在供题（desktop-ask 未随会话加载）——事件层把其原生问卷桥接成桌面卡片。 */ thirdPartyAsk: boolean; /** 输出速度采样器（当前连接内有效完成调用；launch 新建 → 断开/重连从零，历史不回推）。 */ outputPerformance: OutputPerformanceTracker; /** tool_execution_start 暂存的问卷入参：首个原生 UI 请求到达即消费；校验失败直接 end 时由 end 清理。 */ pendingAskArgs?: { toolCallId: string; questions: AskBridgeQuestion[] }; /** 活动问卷桥：卡片已下发，后续原生请求按 plan 自动应答。 */ askBridge?: AskBridgeState; queueImages: StagedQueueImage[] }
+
+function samePair(a: OrchestratorPair, b: OrchestratorPair): boolean {
+  return a.reworkLimit === b.reworkLimit && (['planner', 'executor'] as const).every(role =>
+    a[role].provider === b[role].provider && a[role].modelId === b[role].modelId && a[role].thinkingLevel === b[role].thinkingLevel);
+}
 
 export class PiBackend {
   private active = new Map<string, Running>();
@@ -362,6 +368,8 @@ export class PiBackend {
   }
   private builtinsInFlight = false;
 
+  projectPairFor = (cwd: string): OrchestratorPair | undefined => this.dataDir ? readProjectOrchestratorPair(this.dataDir, cwd) : undefined;
+
   private async launch(input: Running['input'], key = fileKey(input.file)): Promise<PiRun> {
     if (!fs.existsSync(this.policyPath)) throw new Error("Desktop 工具权限扩展缺失，无法启动执行会话。");
     // pi 会话退出会写回旧 settings 副本抹掉包注册（/goal 等命令消失的根因）——
@@ -370,6 +378,7 @@ export class PiBackend {
     // 内置默认包：首次启动异步安装（不阻塞会话启动）；之后每次 launch 只做幂等检查。
     // 已 seeded 且无冲突时纯本地读 settings，零开销。
     void this.ensureBuiltins();
+    if (input.orchestrator) input = { ...input, orchestrator: this.projectPairFor(input.cwd) ?? input.orchestrator };
     const generation = randomUUID();
     // The policy extension re-reads this file per tool call, so the access
     // mode can change mid-run without restarting the session process.
@@ -1006,6 +1015,7 @@ export class PiBackend {
     if (!current()) return;
     if (state?.isStreaming || state?.isCompacting || state?.pendingMessageCount > 0) throw new Error('pi 尚未完全空闲，未重复分发重试。');
     if (!current()) return;
+    this.checkProjectPair(run);
     const stateAtDispatch = run.retry.state;
     try {
       await run.client.request('prompt', { message: `/desktop-retry-${generation} ${JSON.stringify({ generation, sessionFile: run.input.file, entryId: entry.id, group: run.view.retryGroup!.group })}` }, 10_000);
@@ -1040,6 +1050,20 @@ export class PiBackend {
   async prompt(key: string, text: string, behavior: 'steer' | 'followUp', images?: import('../../shared/composer').PiImage[], dispatchDeferred = false, firstPrompt?: ModelIdentity & { generation: string }): Promise<string | undefined> {
     if (!text.trim() || text.length > 200_000) throw new Error('输入为空或超过 200000 字符');
     const run = this.get(key); this.assertModelsUnlocked(run);
+    if (run.orchestrator) {
+      const configured = this.projectPairFor(run.input.cwd);
+      if (configured && !samePair(configured, run.input.orchestrator!)) {
+        const task = run.orchestrator.taskId && run.orchestrator.machine.task(run.orchestrator.taskId);
+        if (run.view.status !== 'idle' || run.orchestrator.dispatching || (task && !['done','cancelled','blocked'].includes(task.phase))) {
+          throw new Error('项目编排配对已更改，请先停止当前任务。');
+        }
+        run.input.orchestrator = run.view.orchestratorPair = configured;
+        run.orchestrator.machine = new OrchestratorMachine(configured);
+        run.orchestrator.taskId = undefined;
+        run.view.orchestrator = undefined;
+        this.emitOrchestrator(run);
+      }
+    }
     const expected = run.view.firstPromptModel;
     if (expected || firstPrompt) {
       if (!expected || !firstPrompt || firstPrompt.generation !== run.view.generation || run.firstPromptSending || run.modelSwitching
@@ -1103,6 +1127,7 @@ export class PiBackend {
       this.emit({ type: 'run', run: { ...run.view } });
     }
     try {
+      this.checkProjectPair(run);
       if (expected) run.firstPromptSending = true;
       const answer = await run.client.request('prompt', { message: text, streamingBehavior: behavior, ...(images?.length ? {images} : {}) }, 300_000) as { disposition?: string } | undefined;
       if (expected && this.active.get(key) === run) {
@@ -1417,6 +1442,11 @@ export class PiBackend {
 
   async compact(key: string, customInstructions?: string, timeoutMs = 180_000) {
     const run = this.get(key); this.assertModelsUnlocked(run);
+    this.checkProjectPair(run);
+    if (run.input.orchestrator) {
+      const model = run.view.model;
+      if (!model || ![run.input.orchestrator.planner, run.input.orchestrator.executor].some(ref => ref.provider === model.provider && ref.modelId === model.id)) throw new Error('请先使用当前编排配对发送消息，再压缩上下文。');
+    }
     if (run.view.status !== 'idle') throw new Error('请在任务空闲时压缩上下文');
     if (run.dialogs.size) throw new Error('请先处理待确认操作，再压缩上下文。');
     // 压缩是对整段上下文的模型调用，耗时不可预测，超时放宽到 3 分钟。
@@ -1507,6 +1537,7 @@ export class PiBackend {
     // 重发的 prompt body 必须携带图片附件（pi 自己不会记住 queue_update 之外的图），
     // 并重新暂存，让随后的 queue_update 能把图接回视图。
     const fire = (text: string, behavior: 'steer' | 'followUp', images?: PiImage[]) => {
+      this.checkProjectPair(run);
       let staged: StagedQueueImage | undefined;
       if (images?.length) { staged = { text, behavior, images, at: Date.now() }; run.queueImages.push(staged); }
       void run.client.request('prompt', { message: text, streamingBehavior: behavior, ...(images?.length ? { images } : {}) }, 30_000)
@@ -1531,7 +1562,13 @@ export class PiBackend {
     run.view.planReady = false;
     await this.advanceOrchestrator(run, { feedback });
   }
+  private checkProjectPair(run: Running) {
+    if (!run.input.orchestrator) return;
+    const configured = this.projectPairFor(run.input.cwd);
+    if (configured && !samePair(configured, run.input.orchestrator)) throw new Error('项目编排配对已更改，请重新发送任务。');
+  }
   private async applyRole(run: Running, role: 'planner' | 'executor') {
+    this.checkProjectPair(run);
     const model = run.input.orchestrator![role];
     await this.applyModel(run, model.provider, model.modelId);
     if (model.thinkingLevel) await this.applyThinking(run, model.thinkingLevel);
@@ -1580,6 +1617,7 @@ export class PiBackend {
       ++run.promptSequence;
       run.retryEntryId = undefined;
       run.retry.begin();
+      this.checkProjectPair(run);
       await run.client.request('prompt', { message: '/desktop-retry-' + generation + '-handoff ' + JSON.stringify(payload) });
     } catch (error) {
       run.view.error = `Orchestrator 续跑失败：${String((error as Error).message || error)}`;
@@ -1627,6 +1665,7 @@ export class PiBackend {
     };
     assertIdle();
     if (run.orchestrator) return { ...run.view };
+    pair = this.projectPairFor(run.input.cwd) ?? pair;
     for (const model of [pair.planner, pair.executor]) {
       if (!run.view.models.some(m => m.provider === model.provider && m.id === model.modelId)) throw new Error('配对模型不可用，请重新配置 Orchestrator。');
     }

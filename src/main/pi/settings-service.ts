@@ -27,16 +27,30 @@ function atomic(file: string, text: string, expected?: string) {
 }
 function mergeJson(file: string, change: (value:any)=>void, expected?:string) { const current=revision(file);if(expected!==undefined&&current!==expected)throw new Error('配置已变化，请刷新后重试');const value=readJson(file);change(value);atomic(file,JSON.stringify(value,null,2)+'\n',current); }
 function walk(root:string, depth=0):string[]{if(depth>5)return[];try{return fs.readdirSync(root,{withFileTypes:true}).flatMap(e=>{if(e.isSymbolicLink()||e.name.startsWith('.')||e.name==='node_modules')return[];const p=path.join(root,e.name);return e.isDirectory()?walk(p,depth+1):[p];});}catch{return[];}}
+/** Resolve against the actual run directory, including aliases, immediately before dispatch. */
+export function readProjectOrchestratorPair(dataDir: string, cwd: string) {
+  const pairs = readJson(path.join(dataDir, 'desktop-preferences.json')).orchestratorProjectPairs;
+  if (pairs === undefined) return undefined;
+  if (!object(pairs)) throw new Error('项目编排配置无效，请重新配置。');
+  const key = canonical(cwd);
+  if (!Object.hasOwn(pairs, key)) return undefined;
+  const pair: unknown = pairs[key];
+  if (!isOrchestratorPair(pair)) throw new Error('项目编排配对无效，请重新配置。');
+  return pair;
+}
 export class SettingsService {
   constructor(private host: PiHost, private dataDir: string, private policyDir: string) {}
   private get preferencesFile(){return path.join(this.dataDir,'desktop-preferences.json');}
   preferences():DesktopPreferences { const p=readJson(this.preferencesFile);return{
     ...(isOrchestratorPair(p.orchestratorPair) ? { orchestratorPair: p.orchestratorPair } : {}),
+    ...(object(p.orchestratorProjectPairs) ? { orchestratorProjectPairs: p.orchestratorProjectPairs } : {}),
     ...(object(p.orchestratorDraftModes) ? { orchestratorDraftModes: Object.fromEntries(Object.entries(p.orchestratorDraftModes).filter(validDraftMode)) as Record<string, boolean> } : {}),
     behavior:p.behavior==='steer'?'steer':'followUp',permission:isAccessMode(p.permission)?p.permission:'ask',shortcuts:{...DEFAULT_SHORTCUTS,...p.shortcuts},projects:Array.isArray(p.projects)?p.projects:[],hiddenProjects:Array.isArray(p.hiddenProjects)?p.hiddenProjects:[],sessionRenames:p.sessionRenames&&typeof p.sessionRenames==='object'&&!Array.isArray(p.sessionRenames)?Object.fromEntries(Object.entries(p.sessionRenames as Record<string,unknown>).filter(([,v])=>typeof v==='string'&&String(v).trim()).slice(0,500)) as Record<string,string>:{},autoArchive:p.autoArchive===true,archiveRetentionDays:(ARCHIVE_RETENTION_DAYS as readonly number[]).includes(p.archiveRetentionDays)?p.archiveRetentionDays:DEFAULT_ARCHIVE_RETENTION_DAYS,autoDeleteArchived:p.autoDeleteArchived===true,autoDeleteArchivedDays:(AUTO_DELETE_ARCHIVED_DAYS as readonly number[]).includes(p.autoDeleteArchivedDays)?p.autoDeleteArchivedDays:DEFAULT_AUTO_DELETE_ARCHIVED_DAYS,defaultThinkingLevel:THINKING_LEVELS.includes(p.defaultThinkingLevel)?p.defaultThinkingLevel:'off',sessionAccessModes:p.sessionAccessModes&&typeof p.sessionAccessModes==='object'&&!Array.isArray(p.sessionAccessModes)?Object.fromEntries(Object.entries(p.sessionAccessModes as Record<string,unknown>).filter(([,v])=>isAccessMode(v as string)).slice(0,500)) as Record<string,AccessMode>:{},openWithApp:typeof p.openWithApp==='string'&&/^[a-z0-9-]{1,40}$/.test(p.openWithApp)?p.openWithApp:undefined,memoryAssist:p.memoryAssist===true,subagentDismissed:p.subagentDismissed&&typeof p.subagentDismissed==='object'&&!Array.isArray(p.subagentDismissed)?Object.fromEntries(Object.entries(p.subagentDismissed as Record<string,unknown>).filter(([,v])=>Array.isArray(v)).slice(0,500).map(([k,v])=>[k,(v as unknown[]).filter((x):x is string=>typeof x==='string').slice(0,500)])) as Record<string,string[]>:{} }; }
   savePreferences(patch: DesktopSettingsPatch) {
-    if(!object(patch)||Object.keys(patch).some(k=>!['behavior','permission','shortcuts','sessionRenames','sessionAccessModes','autoArchive','archiveRetentionDays','autoDeleteArchived','autoDeleteArchivedDays','defaultThinkingLevel','openWithApp','memoryAssist','subagentDismissed','orchestratorPair','orchestratorDraftModes'].includes(k)))throw new Error('不支持的设置项');
+    if(!object(patch)||Object.keys(patch).some(k=>!['behavior','permission','shortcuts','sessionRenames','sessionAccessModes','autoArchive','archiveRetentionDays','autoDeleteArchived','autoDeleteArchivedDays','defaultThinkingLevel','openWithApp','memoryAssist','subagentDismissed','orchestratorPair','orchestratorProjectPair','orchestratorDraftModes'].includes(k)))throw new Error('不支持的设置项');
     if (patch.orchestratorPair != null && !isOrchestratorPair(patch.orchestratorPair)) throw new Error('编排配对无效');
+    const project = patch.orchestratorProjectPair;
+    if (project !== undefined && (!object(project) || typeof project.cwd !== 'string' || !path.isAbsolute(project.cwd) || project.cwd.includes('\0') || (project.pair !== null && !isOrchestratorPair(project.pair)))) throw new Error('项目编排配对无效');
     if (patch.orchestratorDraftModes !== undefined && (!object(patch.orchestratorDraftModes) || !Object.entries(patch.orchestratorDraftModes).every(validDraftMode))) throw new Error('编排草稿模式无效');
     if(patch.openWithApp!==undefined&&!(typeof patch.openWithApp==='string'&&/^[a-z0-9-]{1,40}$/.test(patch.openWithApp)))throw new Error('无效的外部应用偏好');
     if(patch.memoryAssist!==undefined&&typeof patch.memoryAssist!=='boolean')throw new Error('无效的记忆开关');
@@ -52,7 +66,14 @@ export class SettingsService {
     if(patch.permission!==undefined&&!isAccessMode(patch.permission))throw new Error('无效权限');
     if(patch.shortcuts){if(!object(patch.shortcuts)||Object.keys(patch.shortcuts).some(k=>!(k in DEFAULT_SHORTCUTS)))throw new Error('无效快捷键动作');const values=Object.values({...this.preferences().shortcuts,...patch.shortcuts});if(values.some(v=>typeof v!=='string'||!validShortcut(v)))throw new Error('快捷键格式：Mod+Shift+K（Shift、Alt 可选）');if(new Set(values.map(v=>v.toLowerCase())).size!==values.length)throw new Error('快捷键存在冲突');}
     mergeJson(this.preferencesFile, prefs => {
-      const { orchestratorPair, ...other } = patch;
+      const { orchestratorPair, orchestratorProjectPair, ...other } = patch;
+      if (orchestratorProjectPair) {
+        const { cwd, pair } = orchestratorProjectPair;
+        const pairs = { ...prefs.orchestratorProjectPairs };
+        if (pair === null) delete pairs[canonical(cwd)];
+        else pairs[canonical(cwd)] = pair;
+        prefs.orchestratorProjectPairs = pairs;
+      }
       Object.assign(prefs, other);
       if (orchestratorPair === null) delete prefs.orchestratorPair;
       else if (orchestratorPair !== undefined) prefs.orchestratorPair = orchestratorPair;

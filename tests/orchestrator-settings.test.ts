@@ -30,6 +30,16 @@ it('round trips both role identities, optional thinking and zero reworks, then r
   expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ behavior: 'steer' });
 });
 
+it('persists project overrides independently and restores inheritance only on explicit removal', () => {
+  const {service} = fixture();
+  const personal = { ...pair, reworkLimit: 3 };
+  service().savePreferences({ orchestratorPair: pair });
+  for (const cwd of ['/personal', '/work']) service().savePreferences({ orchestratorProjectPair: { cwd, pair: personal } });
+  service().savePreferences({ orchestratorProjectPair: { cwd: '/work', pair: null } });
+  expect(service().preferences().orchestratorProjectPairs).toEqual({ '/personal': personal });
+  expect(service().preferences().orchestratorPair).toEqual(pair);
+});
+
 it.each([
   { planner: { ...pair.planner, provider: ' \t' } },
   { executor: { ...pair.executor, modelId: '' } },

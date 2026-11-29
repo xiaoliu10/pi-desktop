@@ -80,6 +80,20 @@ async function harness(script: Script, holdExecutor?: Promise<void>) {
   return { backend, events, requests, project, owned, settledCount, waitSettled };
 }
 
+it.skipIf(!real)('routes stale project selections to the private pair and blocks an unavailable override', async () => {
+  const {backend, project, requests, waitSettled} = await harness(() => ({deltas:[text('ok')],finish:'stop'}));
+  const personal = {...PAIR, planner: PAIR.executor};
+  let override = personal;
+  backend.projectPairFor = cwd => cwd === project ? override : undefined;
+  const r = await backend.connect({cwd:project, permission:'ask', trustProject:false, orchestrator:PAIR});
+  expect(r.orchestratorPair).toEqual(personal);
+  await backend.prompt(r.key,'first','followUp');
+  await waitSettled(r.key,0);
+  override = {...personal, planner:{provider:'unavailable',modelId:'missing'}};
+  await expect(backend.prompt(r.key,'second','followUp')).rejects.toThrow();
+  expect(requests.map(x=>x.model)).toEqual(['model-b']);
+});
+
 it.skipIf(!real)('restores the selected first-prompt model after a failed switch', async () => {
   const { backend, project, requests, waitSettled } = await harness(() => ({ deltas: [text('ok')], finish: 'stop' }));
   const selectedModel = { provider: 'orch', id: 'model-b' };

@@ -37,6 +37,17 @@ describe('Orchestrator composer mode', () => {
     expect(api.thinking).not.toHaveBeenCalled();
   });
 
+  it('uses the personal pair for both a new project conversation and an existing session', async () => {
+    const personal = { ...pair, planner: { provider: 'personal', modelId: 'planner' }, executor: { provider: 'personal', modelId: 'executor' } };
+    update({ desktopPreferences: { ...preferences, orchestratorProjectPairs: { '/a': personal }, orchestratorDraftModes: { 'home:/a': true } } });
+    st().send('first');
+    await vi.waitFor(() => expect(api.prompt).toHaveBeenCalled());
+    expect(api.connect.mock.calls[0][0].orchestrator).toEqual(personal);
+    update({ selectedKey: run.key, runs: [run], draftCwd: '/work' });
+    st().pickModel('orchestrator');
+    await vi.waitFor(() => expect(api.enableOrchestrator).toHaveBeenCalledWith(run.key, run.generation, personal));
+  });
+
   it('saves the mode per draft, and ordinary selection disables only its own mode', async () => {
     update({ desktopPreferences: { ...preferences, orchestratorDraftModes: { 'home:/b': true } } });
     st().pickModel('orchestrator');
