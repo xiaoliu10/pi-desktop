@@ -53,10 +53,9 @@ export default function desktopPolicy(pi) {
     pi.setActiveTools([...pi.getActiveTools().filter(name => PLAN_READ_ONLY.includes(name) && builtin(name)), 'desktop_update_plan']);
   };
   const restoreFromPlan = () => {
-    const all = pi.getAllTools().map(t => t.name);
-    const base = toolsBeforePlan ?? all;
+    if (toolsBeforePlan === undefined) return;
+    pi.setActiveTools(toolsBeforePlan);
     toolsBeforePlan = undefined;
-    pi.setActiveTools([...new Set([...base, ...all.filter(n => !builtin(n))])]);
   };
   const syncToolsForMode = next => {
     const wasPlan = mode === 'plan';

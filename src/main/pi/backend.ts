@@ -24,7 +24,7 @@ import { AsyncSubagentActivity, type SubagentActivity } from './async-subagent-a
 import { subagentAsyncRoot } from './subagent-snapshots';
 import { loadContinuations, recordContinuation, resolveContinuation, saveContinuations } from './session-continuations';
 import { OrchestratorMachine, PLAN_TOOL_NAME } from './orchestrator';
-import { isOrchestratorPair, type OrchestratorPair, type OrchestratorTask } from '../../shared/orchestrator';
+import { isOrchestratorPair, type OrchestratorPair } from '../../shared/orchestrator';
 /** prompt 出栈前登记的图片 sidecar：pi 的 queue_update 只回文本，权威队列到达后
  *  按 文本+behavior+出现次序 把图接回。at 用于过期清理（暂存一直未被任何 queue_update
  *  确认 = pi 已直接分发或丢弃该项，不能再把图配给后来同文本的纯文本排队项）。 */
@@ -68,9 +68,7 @@ function isThirdPartyAskNative(req: PiUiRequest): boolean {
   return /\nType your answer:\s*$/i.test(title) || /\n请输入|\n作答/i.test(title);
 }
 
-interface Running { modelRefreshReady?: boolean; modelRefreshRevision?: number; modelRefreshDone?: number; modelRefreshTask?: Promise<PiModelRefresh>; modelRefreshWork?: ModelRefreshWork; modelRefreshUncertain?: boolean; modelSwitching?: number; recheckTimer?: ReturnType<typeof setTimeout>; stopQueueSnapshot?: QueuedInput[]; settlement?: { token: string; timer: ReturnType<typeof setTimeout> }; activity: number; /** 假 running 自愈用：全部 pi 事件计数与最近事件时刻 */ eventCount: number; lastEventAt: number; verifying?: boolean; promptSequence: number; retryUncertain: boolean; stopUnconfirmed: boolean; retry: RetryGroups; retryReady: boolean; retryEntryId?: string; deferredQueue: QueuedInput[]; stopEpoch: number; policyReady: boolean; client: PiRpcClient; view: PiRun; input: { cwd: string; trustProject: boolean; permission: AccessMode; executionMode?: Exclude<AccessMode, 'plan'>; file: string; origin: string; sidecarOf?: string; systemPrompt?: string; tools?: string[]; model?: string; orchestrator?: OrchestratorPair }; /** Orchestrator 编排：配对、状态机、当前任务与本回合清单工具计数。 */ orchestrator?: { machine: OrchestratorMachine; taskId?: string; planToolCalls: number; dispatching?: boolean }; dialogs: Map<string, { timer?: ReturnType<typeof setTimeout>; method: string; request: PiUiRequest }>; /** 第三方 ask 插件在供题（desktop-ask 未随会话加载）——事件层把其原生问卷桥接成桌面卡片。 */ thirdPartyAsk: boolean; /** 输出速度采样器（当前连接内有效完成调用；launch 新建 → 断开/重连从零，历史不回推）。 */ outputPerformance: OutputPerformanceTracker; /** tool_execution_start 暂存的问卷入参：首个原生 UI 请求到达即消费；校验失败直接 end 时由 end 清理。 */ pendingAskArgs?: { toolCallId: string; questions: AskBridgeQuestion[] }; /** 活动问卷桥：卡片已下发，后续原生请求按 plan 自动应答。 */ askBridge?: AskBridgeState; queueImages: StagedQueueImage[] }
-/** 内部续跑指令前缀：prompt() 据此不开新任务；渲染层据此折叠内部消息。 */
-export const ORCHESTRATOR_CONTINUE_PREFIX = '[orchestrator-continue] ';
+interface Running { modelRefreshReady?: boolean; modelRefreshRevision?: number; modelRefreshDone?: number; modelRefreshTask?: Promise<PiModelRefresh>; modelRefreshWork?: ModelRefreshWork; modelRefreshUncertain?: boolean; modelSwitching?: number; recheckTimer?: ReturnType<typeof setTimeout>; stopQueueSnapshot?: QueuedInput[]; settlement?: { token: string; timer: ReturnType<typeof setTimeout> }; activity: number; /** 假 running 自愈用：全部 pi 事件计数与最近事件时刻 */ eventCount: number; lastEventAt: number; verifying?: boolean; promptSequence: number; retryUncertain: boolean; stopUnconfirmed: boolean; retry: RetryGroups; retryReady: boolean; retryEntryId?: string; deferredQueue: QueuedInput[]; stopEpoch: number; policyReady: boolean; client: PiRpcClient; view: PiRun; input: { cwd: string; trustProject: boolean; permission: AccessMode; executionMode?: Exclude<AccessMode, 'plan'>; file: string; origin: string; sidecarOf?: string; systemPrompt?: string; tools?: string[]; model?: string; orchestrator?: OrchestratorPair }; /** Orchestrator 编排：配对、状态机、当前任务与本回合清单工具计数。 */ orchestrator?: { machine: OrchestratorMachine; taskId?: string; planToolCalls: number; dispatching?: boolean; userMode: AccessMode; awaitingRevision?: number }; dialogs: Map<string, { timer?: ReturnType<typeof setTimeout>; method: string; request: PiUiRequest }>; /** 第三方 ask 插件在供题（desktop-ask 未随会话加载）——事件层把其原生问卷桥接成桌面卡片。 */ thirdPartyAsk: boolean; /** 输出速度采样器（当前连接内有效完成调用；launch 新建 → 断开/重连从零，历史不回推）。 */ outputPerformance: OutputPerformanceTracker; /** tool_execution_start 暂存的问卷入参：首个原生 UI 请求到达即消费；校验失败直接 end 时由 end 清理。 */ pendingAskArgs?: { toolCallId: string; questions: AskBridgeQuestion[] }; /** 活动问卷桥：卡片已下发，后续原生请求按 plan 自动应答。 */ askBridge?: AskBridgeState; queueImages: StagedQueueImage[] }
 
 export class PiBackend {
   private active = new Map<string, Running>();
@@ -365,6 +363,7 @@ export class PiBackend {
     fs.mkdirSync(this.ownedRoot, { recursive: true });
     fs.writeFileSync(modeFile, input.permission, 'utf8');
     const env: NodeJS.ProcessEnv = { ...process.env, PI_CODING_AGENT_DIR: this.env.agentDir, PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', PI_DESKTOP_PERMISSION: input.permission, PI_DESKTOP_GENERATION: generation, PI_DESKTOP_MODE_FILE: modeFile, PI_DESKTOP_TRUST_PROJECT: input.trustProject ? '1' : '0', PI_DESKTOP_PI_VERSION: this.env.version ?? '' };
+    env.PI_DESKTOP_ORCHESTRATOR = input.orchestrator ? '1' : '0';
     delete env.ELECTRON_RUN_AS_NODE;
     // pi 的 bundle 用 PI_PACKAGE_DIR 覆盖自身包目录：Desktop 若从某个 pi 会话里启动，
     // 该变量会让内置 cli 解析到**发起方的** pi 包（本机全局安装时版本可能不同），
@@ -469,8 +468,8 @@ export class PiBackend {
       if (!rpcLogReady) { try { fs.mkdirSync(piLogDir, { recursive: true }); rpcLogReady = true; } catch { return; } }
       fs.appendFile(rpcLogPath, `[${new Date().toISOString()}] ${String(message)}\n`, () => { /* 落盘失败不影响主流程 */ });
     });
-    const view: PiRun = { sidecarOf: input.sidecarOf, accessMode: input.permission, ...(input.orchestrator ? { orchestrator: undefined } : {}), executionMode: input.permission === 'plan' ? input.executionMode ?? 'ask' : input.permission, key, generation, cwd: input.cwd, file: input.file, status: 'starting', models: [], commands: [], pending: 0 };
-    const run: Running = { activity: 0, eventCount: 0, lastEventAt: Date.now(), promptSequence: 0, retryUncertain: false, stopUnconfirmed: false, retry: undefined!, retryReady: false, deferredQueue: [], stopEpoch: 0, policyReady: false, thirdPartyAsk: thirdPartyAsk.detected, outputPerformance: new OutputPerformanceTracker(generation), client, view, input, dialogs: new Map(), queueImages: [], ...(input.orchestrator ? { orchestrator: { machine: new OrchestratorMachine(input.orchestrator), planToolCalls: 0 } } : {}) };
+    const view: PiRun = { sidecarOf: input.sidecarOf, accessMode: input.permission, ...(input.orchestrator ? { orchestratorPair: input.orchestrator } : {}), executionMode: input.permission === 'plan' ? input.executionMode ?? 'ask' : input.permission, key, generation, cwd: input.cwd, file: input.file, status: 'starting', models: [], commands: [], pending: 0 };
+    const run: Running = { activity: 0, eventCount: 0, lastEventAt: Date.now(), promptSequence: 0, retryUncertain: false, stopUnconfirmed: false, retry: undefined!, retryReady: false, deferredQueue: [], stopEpoch: 0, policyReady: false, thirdPartyAsk: thirdPartyAsk.detected, outputPerformance: new OutputPerformanceTracker(generation), client, view, input, dialogs: new Map(), queueImages: [], ...(input.orchestrator ? { orchestrator: { machine: new OrchestratorMachine(input.orchestrator), planToolCalls: 0, userMode: input.permission } } : {}) };
     run.retry = new RetryGroups(state => {
       view.retryGroup = state;
       if (state?.error) {
@@ -1014,6 +1013,7 @@ export class PiBackend {
     const run = this.get(key); this.assertModelsUnlocked(run);
     if (!['idle', 'running'].includes(run.view.status) || run.stopUnconfirmed || run.retryUncertain) throw new Error('当前会话暂不能发送；请先停止确认执行状态');
     if (run.input.permission === 'plan' && text.trimStart().startsWith('/')) throw new Error('计划模式不运行斜杠命令，请使用普通输入研究项目。');
+    if (run.orchestrator && text.trimStart().startsWith('/')) throw new Error('编排模式请使用普通输入。');
     if (images !== undefined && !Array.isArray(images)) throw new Error('图片格式无效');
     if (images?.length) {
       if (!Array.isArray(images) || images.length > 10 || images.some(i => !i || i.type !== 'image' || !['image/png','image/jpeg','image/webp','image/gif'].includes(i.mimeType) || typeof i.data !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(i.data)) || images.reduce((n,i)=>n+i.data.length,0) > 10*1024*1024) throw new Error('图片格式无效或总大小超过 10 MiB，请减少图片。');
@@ -1030,10 +1030,15 @@ export class PiBackend {
     const startsGroup = run.view.status === 'idle';
     if (startsGroup) { ++run.promptSequence; run.retryEntryId = undefined; run.retry.begin(); run.view.error = undefined; }
     // Orchestrator：空闲时的用户发送开启新任务，首回合固定由规划者处理（纯问答也只走规划者）。
-    if (startsGroup && run.orchestrator && !text.startsWith(ORCHESTRATOR_CONTINUE_PREFIX)) {
+    if (startsGroup && run.orchestrator) {
+      const epoch = run.stopEpoch;
+      run.orchestrator.awaitingRevision = undefined;
+      await this.setEffectiveMode(key, 'plan');
+      if (this.active.get(key) !== run || run.stopEpoch !== epoch) throw new Error('编排任务已停止');
       const task = run.orchestrator.machine.begin(`${run.view.key}-${run.promptSequence}`);
       run.orchestrator.taskId = task.taskId; run.orchestrator.planToolCalls = 0; run.orchestrator.dispatching = false;
-      await this.applyModel(run, run.input.orchestrator!.planner.provider, run.input.orchestrator!.planner.modelId);
+      await this.applyRole(run, 'planner');
+      if (this.active.get(key) !== run || run.stopEpoch !== epoch || run.orchestrator.taskId !== task.taskId) throw new Error('编排任务已停止');
       this.emitOrchestrator(run);
     }
     const promptEpoch = run.stopEpoch, promptSequence = run.promptSequence, activity = run.activity;
@@ -1152,7 +1157,7 @@ export class PiBackend {
     this.clearSettlement(run);
     run.retry.cancel(); run.retryEntryId = undefined; // cancel timer before the first RPC/await
     run.stopUnconfirmed = true;
-    if (run.orchestrator?.taskId) { run.orchestrator.machine.cancel(run.orchestrator.taskId); this.emitOrchestrator(run); }
+    if (run.orchestrator?.taskId) { run.orchestrator.awaitingRevision = undefined; run.view.planReady = false; run.orchestrator.machine.cancel(run.orchestrator.taskId); this.emitOrchestrator(run); }
     run.outputPerformance.clear(); // abort：中止路径可能没有 message_end，未决采样不能悬空到下一轮
     const deferred = [...run.deferredQueue];
     const snapshot = run.stopQueueSnapshot ?? [...(run.view.queue ?? [])];
@@ -1211,6 +1216,7 @@ export class PiBackend {
     run.queueImages = [];
     if (run.view.timing && run.view.timing.endedAt === undefined) run.view.timing = { ...run.view.timing, endedAt: Date.now() };
     run.view.status = 'idle'; run.view.pending = 0; run.view.queue = []; this.refreshRunningSubagents(key); this.emit({ type: 'run', run: { ...run.view } });
+    if (run.orchestrator) await this.setEffectiveMode(key, run.orchestrator.userMode);
     return queue || { steering: [], followUp: [] };
   }
   /**
@@ -1456,38 +1462,75 @@ export class PiBackend {
   }
   private emitOrchestrator(run: Running) {
     const task = run.orchestrator?.taskId ? run.orchestrator.machine.task(run.orchestrator.taskId) : undefined;
-    run.view.orchestrator = task;
+    run.view.orchestrator = task && { ...task, planRevision: run.orchestrator?.awaitingRevision ?? task.planRevision, handoffs: [...task.handoffs] };
     this.emit({ type: 'run', run: { ...run.view } });
   }
-  /** 一个 pi 回合真正结算后推进编排：按状态机给出的下一阶段切模型并发内部续跑指令。
-   *  续跑指令带前缀，prompt() 据此识别为内部事件（不开新任务）；会话历史里它是用户角色消息，
-   *  渲染层按前缀折叠（切片 2）。停止（stopEpoch）、代际变化或任务终态时零续跑。 */
-  private async advanceOrchestrator(run: Running) {
+  /** Only the pending revision of this task may resume an explicit plan. */
+  async approveOrchestratorPlan(key: string, taskId: string, revision: number, feedback?: string) {
+    const run = this.get(key), o = run.orchestrator;
+    if (!o || !Number.isInteger(revision) || o.awaitingRevision !== revision || o.taskId !== taskId ||
+        run.view.status !== 'idle' || !run.view.planReady || run.dialogs.size || o.dispatching ||
+        !['planning', 'reviewing'].includes(o.machine.task(taskId)?.phase ?? '')) throw new Error('计划已变更，请重新核对后批准');
+    if (feedback !== undefined && (typeof feedback !== 'string' || feedback.length > 10000)) throw new Error('审批意见无效');
+    o.awaitingRevision = undefined;
+    run.view.planReady = false;
+    await this.advanceOrchestrator(run, { feedback });
+  }
+  private async applyRole(run: Running, role: 'planner' | 'executor') {
+    const model = run.input.orchestrator![role];
+    await this.applyModel(run, model.provider, model.modelId);
+    if (model.thinkingLevel) await this.applyThinking(run, model.thinkingLevel);
+  }
+  private async advanceOrchestrator(run: Running, approval?: { feedback?: string }) {
     const o = run.orchestrator; if (!o || !o.taskId || o.dispatching) return;
     const epoch = run.stopEpoch, generation = run.view.generation, taskId = o.taskId;
     const before = o.machine.task(taskId); if (!before || ['done', 'blocked', 'cancelled'].includes(before.phase)) { this.emitOrchestrator(run); return; }
+    if (o.userMode === 'plan' && before.activeRole === 'planner' && o.planToolCalls > 0 && !approval) {
+      o.awaitingRevision = before.planRevision + 1;
+      run.view.planReady = true;
+      this.emitOrchestrator(run);
+      return;
+    }
     const next = o.machine.onSettled(taskId, { planToolCalls: o.planToolCalls });
     o.planToolCalls = 0;
     this.emitOrchestrator(run);
-    if (!next || ['done', 'blocked', 'cancelled'].includes(next.phase)) return;
+    if (!next || ['done', 'blocked', 'cancelled'].includes(next.phase)) {
+      run.view.planReady = false;
+      await this.setEffectiveMode(run.view.key, o.userMode);
+      this.emitOrchestrator(run);
+      return;
+    }
     o.dispatching = true;
     try {
       if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch || run.view.generation !== generation) return;
-      const target = o.machine.modelFor(next);
+      const executionMode = o.userMode === 'plan' ? run.view.executionMode ?? 'ask' : o.userMode;
       // 阶段 ↔ 权限联动（设计 §4.4：用户选定的访问模式是上限）：执行阶段恢复用户批准的
       // 执行权限（写工具由策略扩展同步恢复），规划/复核阶段回到只读 plan。
-      const wantMode: AccessMode = next.phase === 'executing' ? (run.view.executionMode ?? 'ask') : 'plan';
-      if (run.view.accessMode !== wantMode) { await this.setAccessMode(run.view.key, wantMode); if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch) return; }
-      await this.applyModel(run, target.provider, target.modelId);
+      const wantMode: AccessMode = next.phase === 'executing' ? executionMode : 'plan';
+      if (run.view.accessMode !== wantMode) { await this.setEffectiveMode(run.view.key, wantMode); if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch) return; }
+      await this.applyRole(run, next.activeRole);
       if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch || run.view.generation !== generation) return;
       if (run.view.status !== 'idle') return;
-      await this.prompt(run.view.key, `${ORCHESTRATOR_CONTINUE_PREFIX}${next.activeRole === 'executor' ? '按计划执行；完成后停下等待复核。' : '只读复核执行结果：需要修订就更新清单（desktop_update_plan），验收通过则直接回复。'}`, 'followUp');
+      const instruction = next.activeRole === 'executor' ? '按计划执行；完成后停下等待复核。' : '只读复核执行结果：需要修订就更新清单，验收通过则直接回复。';
+      const payload = { sessionFile: run.input.file, taskId, role: next.activeRole, planRevision: next.planRevision,
+        content: approval?.feedback ? instruction + '\n' + approval.feedback : instruction };
+      ++run.promptSequence;
+      run.retryEntryId = undefined;
+      run.retry.begin();
+      await run.client.request('prompt', { message: '/desktop-retry-' + generation + '-handoff ' + JSON.stringify(payload) });
     } catch (error) {
       run.view.error = `Orchestrator 续跑失败：${String((error as Error).message || error)}`;
       o.machine.cancel(taskId); this.emitOrchestrator(run);
     } finally { o.dispatching = false; }
   }
   async setAccessMode(key: string, mode: AccessMode): Promise<PiRun> {
+    const run = this.get(key), o = run.orchestrator;
+    if (o?.dispatching || (o?.taskId && !['done','blocked','cancelled'].includes(o.machine.task(o.taskId)?.phase ?? ''))) throw new Error('请先完成或停止编排任务，再切换权限');
+    const result = await this.setEffectiveMode(key, mode);
+    if (o) o.userMode = mode;
+    return result;
+  }
+  private async setEffectiveMode(key: string, mode: AccessMode): Promise<PiRun> {
     if (!isAccessMode(mode)) throw new Error('无效访问模式');
     const run = this.get(key);
     if (run.dialogs.size) throw new Error('请先处理待确认操作，再切换访问模式。');
@@ -1509,6 +1552,8 @@ export class PiBackend {
     const run = this.get(key); this.assertModelsUnlocked(run);
     const model = run.view.models.find(m => m.provider === provider && m.id === modelId);
     if (!model) throw new Error('模型不在 pi 可用列表中');
+    const o = run.orchestrator;
+    if (o && (run.view.status !== 'idle' || o.dispatching || (o.taskId && !['done','blocked','cancelled'].includes(o.machine.task(o.taskId)?.phase ?? '')))) throw new Error('请先结束编排，再切换模型');
     // 运行中不直接下发：pi 的 set_model 会立即改写状态（并顺带重置思考等级），
     // 挂起到下一次模型调用的边界（assistant message_end）再统一切换。
     if (run.view.status === 'running' || run.view.status === 'starting') {
@@ -1520,6 +1565,14 @@ export class PiBackend {
     if (run.view.status !== 'idle') throw new Error('请在空闲时切换模型');
     run.view.pendingModel = undefined;
     await this.applyModel(run, provider, modelId);
+    if (o) {
+      await this.setEffectiveMode(key, o.userMode);
+      run.orchestrator = undefined;
+      run.input.orchestrator = undefined;
+      run.view.orchestratorPair = undefined;
+      run.view.orchestrator = undefined;
+      this.emit({ type: 'run', run: { ...run.view } });
+    }
     return { ...run.view };
   }
   async thinking(key: string, level: ThinkingLevel) {

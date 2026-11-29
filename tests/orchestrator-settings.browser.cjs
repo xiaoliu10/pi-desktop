@@ -40,6 +40,7 @@ async (page) => {
   await planner.selectOption({ label: 'alpha / shared/id' });
   assert(await executor.getByRole('option', { name: 'beta / shared/id' }).count() === 1, '目录中的本地模型可在无 API Key 时选用');
   await executor.selectOption({ label: 'beta / shared/id' });
+  await dialog.getByText('同一会话的历史会发送给 alpha 和 beta。').waitFor();
   await pt.selectOption('high');
   assert(await et.isDisabled(), '非推理模型不提供思考等级');
   for (const value of ['-1', '1.5', '']) {

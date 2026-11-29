@@ -94,6 +94,7 @@ function PairEditor({ pair, providers, onSave, onClose }: Props & { onClose: () 
         {!options.length && <p className="pi-providerform__hint">目录中没有可用模型，请先配置提供商或刷新模型目录。</p>}
         <RoleFields label="规划者" options={options} value={planner} onChange={setPlanner} />
         <RoleFields label="执行者" options={options} value={executor} onChange={setExecutor} />
+        {planner && executor && planner.provider !== executor.provider && <p className="pi-providerform__hint">同一会话的历史会发送给 {planner.provider} 和 {executor.provider}。</p>}
         <label>返工上限<input type="number" min="0" step="1" required value={limit} onChange={e => setLimit(e.target.value)} /></label>
       </fieldset>
       {error && <em className="pi-providerform__err" role="alert">{error}</em>}

@@ -106,14 +106,11 @@ it.skipIf(!real)('orchestrator: A plans → B executes → A reviews (revises) �
   expect(task.reworks).toBe(1);
   expect(task.planRevision).toBe(2);
   expect(task.handoffs.map(h => h.reason)).toEqual(['plan-written', 'executor-done', 'plan-revised', 'executor-done', 'plan-unchanged']);
-  // 会话里只有一条用户消息：续跑是内部指令，不重复渲染用户气泡
-  const branch = backend.runs().find(r => r.key === run.key)!;
-  void branch;
-  // 设计 §4.1：续跑指令是内部事件，历史里允许存在但带前缀；真正的用户发送只有 1 条（渲染层按前缀折叠是切片 2）。
-  const userMsgs = (backend as any).index.history(run.key).entries.filter((e: any) => e.type === 'message' && e.message?.role === 'user');
-  const userTexts = userMsgs.map((e: any) => JSON.stringify(e.message.content));
-  expect(userTexts.filter((t: string) => !t.includes('orchestrator-continue'))).toEqual([JSON.stringify([{ type: 'text', text: '修复折叠侧栏' }])]);
-  expect(userTexts.filter((t: string) => t.includes('orchestrator-continue'))).toHaveLength(4);
+  const entries = (backend as any).index.history(run.key).entries;
+  expect(entries.filter((e: any) => e.type === 'message' && e.message?.role === 'user')).toHaveLength(1);
+  const handoffs = entries.filter((e: any) => e.type === 'custom_message' && e.customType === 'desktop-orchestrator-continue');
+  expect(handoffs.map((e: any) => e.details.role)).toEqual(['executor','planner','executor','planner']);
+  expect(handoffs.every((e: any) => e.details.taskId === task.taskId)).toBe(true);
 }, 60000);
 
 it.skipIf(!real)('orchestrator: pure Q&A only calls planner A once', async () => {
@@ -123,7 +120,13 @@ it.skipIf(!real)('orchestrator: pure Q&A only calls planner A once', async () =>
   await backend.prompt(run.key, '这个函数是做什么的？', 'followUp');
   await vi.waitFor(() => expect(backend.runs().find(r => r.key === run.key)?.orchestrator?.phase).toBe('done'), { timeout: 20000, interval: 100 });
   expect(requests.map(r => r.model)).toEqual(['model-a']);
+  expect(requests[0].tools).not.toContain('write');
+  expect(run.orchestratorPair).toEqual(PAIR);
   expect(backend.runs().find(r => r.key === run.key)!.orchestrator!.handoffs.map(h => h.reason)).toEqual(['no-plan']);
+  const single = await backend.model(run.key, 'orch', 'model-b');
+  expect(single.orchestratorPair).toBeUndefined();
+  await backend.prompt(run.key, '继续使用单模型', 'followUp');
+  await vi.waitFor(() => expect(requests.map(r => r.model)).toEqual(['model-a', 'model-b']));
 }, 30000);
 
 it.skipIf(!real)('orchestrator: stop during execution cancels; no further handoff or model request', async () => {
@@ -200,10 +203,16 @@ it.skipIf(!real)('tool restore: leaving plan mode restores write tools in the sa
     }
   };
   await backend.prompt(run.key, '规划：创建 result.txt', 'followUp');
-  // 规划 A 写清单 → 编排切执行权限 + 执行 B → B 写文件 → 复核 A 验收通过 → done
+  // A plan-mode task must wait for approval of this specific revision.
+  const view = () => backend.runs().find(r => r.key === run.key)!;
+  await vi.waitFor(() => expect(view().status === 'idle' && view().planReady).toBe(true), {timeout: 2000});
+  const task = view().orchestrator!;
+  expect(requests.some(r => r.model === 'model-b')).toBe(false);
+  await expect(backend.approveOrchestratorPlan(run.key, task.taskId, task.planRevision + 1)).rejects.toThrow();
+  await backend.approveOrchestratorPlan(run.key, task.taskId, task.planRevision);
+  await expect(backend.approveOrchestratorPlan(run.key, task.taskId, task.planRevision)).rejects.toThrow();
   await vi.waitFor(() => expect(backend.runs().find(r => r.key === run.key)?.orchestrator?.phase).toBe('done'), { timeout: 30000, interval: 100 });
-  const toolEnds = events.filter((e: any) => e.type === 'rpc' && e.key === run.key && String(e.event?.type) === 'tool_execution_end').map((e: any) => ({ tool: e.event.toolName, isError: e.event.isError, result: JSON.stringify(e.event.result).slice(0, 120) }));
-    expect(fs.readFileSync(path.join(project, 'result.txt'), 'utf8')).toBe('by-b');
+  expect(fs.readFileSync(path.join(project, 'result.txt'), 'utf8')).toBe('by-b');
   expect(events.some((e: any) => e.type === 'rpc' && String(e.event?.type) === 'tool_execution_end' && JSON.stringify(e.event).includes('Tool write not found'))).toBe(false);
   // 规划/复核阶段广播的工具集仍只读（策略扩展 narrowToPlan 收窄 active 集），执行阶段含 write
   const toolsByRole = requests.map(r => ({ model: r.model, lastRole: r.lastRole, tools: r.tools }));

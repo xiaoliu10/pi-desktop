@@ -30,6 +30,21 @@ export default function retryContinuation(pi) {
       ctx.ui.setStatus('desktop-retry-settled', JSON.stringify({ generation, token: request.token }));
     },
   });
+  if (process.env.PI_DESKTOP_ORCHESTRATOR === '1') pi.registerCommand(command + '-handoff', {
+    description: 'Desktop internal role handoff',
+    handler: (args, ctx) => {
+      let payload;
+      try { payload = JSON.parse(args); } catch { throw new Error('Invalid Desktop handoff'); }
+      const { sessionFile: file, taskId, role, planRevision, content } = payload;
+      if (!live || file !== sessionFile || ctx.sessionManager.getSessionFile() !== file || !ctx.isIdle() || ctx.hasPendingMessages()) throw new Error('Stale Desktop handoff');
+      if (typeof taskId !== 'string' || !['planner', 'executor'].includes(role) || !Number.isSafeInteger(planRevision) || typeof content !== 'string') throw new Error('Invalid Desktop handoff');
+      const id = JSON.stringify([taskId, role, planRevision]);
+      if (consumed.has(id)) throw new Error('Desktop handoff already dispatched');
+      consumed.add(id);
+      pi.sendMessage({ customType: 'desktop-orchestrator-continue', display: false, content,
+        details: { taskId, role, planRevision } }, { triggerTurn: true });
+    },
+  });
   pi.registerCommand(command, {
     description: 'Desktop internal retry continuation (not a user prompt)',
     handler: (args, ctx) => {
