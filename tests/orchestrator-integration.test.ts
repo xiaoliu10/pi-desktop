@@ -30,7 +30,7 @@ const PAIR: OrchestratorPair = { planner: { provider: 'orch', modelId: 'model-a'
 /** 模型服务脚本：按「角色 + 回合内是否已有工具结果」决定回复。 */
 type Script = (model: string, turnStart: boolean, turnIndex: number) => { deltas: any[]; finish: string | null };
 
-async function harness(script: Script) {
+async function harness(script: Script, holdExecutor?: Promise<void>) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'orch-slice1-')));
   roots.push(root);
   const agent = path.join(root, 'agent'); const project = path.join(root, 'project'); const owned = path.join(agent, 'sessions', 'desktop');
@@ -45,7 +45,13 @@ async function harness(script: Script) {
     const turn = turnCounter[body.model] ?? 1;
     const firstUser = JSON.stringify(((body.messages ?? []).find((m: any) => m.role === 'user')?.content ?? ''));
     requests.push({ model: body.model, lastRole: (body.messages ?? []).at(-1)?.role, turn, tools: (body.tools ?? []).map((t: any) => t.function.name), firstUser });
+    if (body.model === 'model-b') await holdExecutor;
     const { deltas, finish } = script(body.model, turnStart, turn);
+    if (finish === '401') {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'unauthorized' } }));
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     for (const d of deltas) res.write('data: ' + JSON.stringify({ id: 'o', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta: d, finish_reason: null }] }) + '\n\n');
     res.write('data: ' + JSON.stringify({ id: 'o', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: finish }] }) + '\n\n');
@@ -70,7 +76,7 @@ async function harness(script: Script) {
   const waitSettled = async (key: string, before: number, timeout = 20000) => {
     await vi.waitFor(() => expect(settledCount(key)).toBeGreaterThan(before), { timeout, interval: 100 });
   };
-  return { backend, events, requests, project, settledCount, waitSettled };
+  return { backend, events, requests, project, owned, settledCount, waitSettled };
 }
 
 it.skipIf(!real)('unavailable planner leaves an idle session able to select another model', async () => {
@@ -122,6 +128,46 @@ it.skipIf(!real)('orchestrator: A plans → B executes → A reviews (revises) �
   expect(handoffs.map((e: any) => e.details.role)).toEqual(['executor','planner','executor','planner']);
   expect(handoffs.every((e: any) => e.details.taskId === task.taskId)).toBe(true);
 }, 60000);
+
+it.skipIf(!real)('planner error after writing a plan stops handoffs', async () => {
+  const { backend, project, requests } = await harness((model, start, turn) => model === 'model-a' && turn === 1
+    ? start ? {deltas:[planCall('p', 'inspect')],finish:'tool_calls'} : {deltas:[],finish:'401'}
+    : {deltas:[text('ok')],finish:'stop'});
+  const r = await backend.connect({cwd: project, permission:'ask', trustProject:false, orchestrator: PAIR});
+  await backend.prompt(r.key,'task','followUp');
+  await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('cancelled'), {timeout:3500});
+  expect(requests.some(req => req.model === 'model-b')).toBe(false);
+  expect(backend.runs()[0].error).toMatch(/401|unauthorized/i);
+});
+
+it.skipIf(!real)('ignores duplicate settlement while executor is still running', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const { backend, project, requests } = await harness((model,start,turn) => model === 'model-a' && start && turn === 1
+    ? {deltas:[planCall('p','inspect')],finish:'tool_calls'} : {deltas:[text('ok')],finish:'stop'},gate);
+  const r = await backend.connect({cwd:project, permission:'ask', trustProject:false, orchestrator:PAIR});
+  await backend.prompt(r.key,'task','followUp');
+  try {
+    await vi.waitFor(() => expect(requests.some(req => req.model === 'model-b')).toBe(true));
+    const live = (backend as any).active.get(r.key);
+    (backend as any).onEvent(live,{type:'agent_settled'});
+    expect(backend.runs()[0].orchestrator?.phase).toBe('executing');
+    expect(backend.runs()[0].status).toBe('running');
+  } finally { release(); }
+  await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'));
+  expect(requests.filter(r => r.lastRole === 'user').map(r => r.model)).toEqual(['model-a','model-b','model-a']);
+});
+
+it.skipIf(!real)('failed approved handoff restores plan in view and policy file', async () => {
+  const {backend,project,owned} = await harness((_m,start) => start ? {deltas:[planCall('p','inspect')],finish:'tool_calls'} : {deltas:[text('ok')],finish:'stop'});
+  const r = await backend.connect({cwd:project,permission:'plan',executionMode:'fullAccess',trustProject:false,orchestrator:{...PAIR,executor:{provider:'orch',modelId:'removed'}}});
+  await backend.prompt(r.key,'task','followUp');
+  await vi.waitFor(() => expect(backend.runs()[0].status==='idle' && backend.runs()[0].planReady).toBe(true));
+  const t=backend.runs()[0].orchestrator!;
+  await backend.approveOrchestratorPlan(r.key,t.taskId,t.planRevision);
+  expect(backend.runs()[0].accessMode).toBe('plan');
+  expect(fs.readFileSync(path.join(owned,'.mode-'+r.key),'utf8')).toBe('plan');
+});
 
 it.skipIf(!real)('orchestrator: pure Q&A only calls planner A once', async () => {
   const script: Script = (_model, turnStart) => turnStart ? { deltas: [text('这是答案')], finish: 'stop' } : { deltas: [text('ok')], finish: 'stop' };

@@ -69,7 +69,7 @@ function isThirdPartyAskNative(req: PiUiRequest): boolean {
   return /\nType your answer:\s*$/i.test(title) || /\n请输入|\n作答/i.test(title);
 }
 
-interface Running { firstPromptSending?: boolean; modelRefreshReady?: boolean; modelRefreshRevision?: number; modelRefreshDone?: number; modelRefreshTask?: Promise<PiModelRefresh>; modelRefreshWork?: ModelRefreshWork; modelRefreshUncertain?: boolean; modelSwitching?: number; recheckTimer?: ReturnType<typeof setTimeout>; stopQueueSnapshot?: QueuedInput[]; settlement?: { token: string; timer: ReturnType<typeof setTimeout> }; activity: number; /** 假 running 自愈用：全部 pi 事件计数与最近事件时刻 */ eventCount: number; lastEventAt: number; verifying?: boolean; promptSequence: number; retryUncertain: boolean; stopUnconfirmed: boolean; retry: RetryGroups; retryReady: boolean; retryEntryId?: string; deferredQueue: QueuedInput[]; stopEpoch: number; policyReady: boolean; client: PiRpcClient; view: PiRun; input: { cwd: string; trustProject: boolean; permission: AccessMode; executionMode?: Exclude<AccessMode, 'plan'>; file: string; origin: string; sidecarOf?: string; systemPrompt?: string; tools?: string[]; model?: string; orchestrator?: OrchestratorPair }; /** Orchestrator 编排：配对、状态机、当前任务与本回合清单工具计数。 */ orchestrator?: { machine: OrchestratorMachine; taskId?: string; planToolCalls: number; dispatching?: boolean; userMode: AccessMode; awaitingRevision?: number }; dialogs: Map<string, { timer?: ReturnType<typeof setTimeout>; method: string; request: PiUiRequest }>; /** 第三方 ask 插件在供题（desktop-ask 未随会话加载）——事件层把其原生问卷桥接成桌面卡片。 */ thirdPartyAsk: boolean; /** 输出速度采样器（当前连接内有效完成调用；launch 新建 → 断开/重连从零，历史不回推）。 */ outputPerformance: OutputPerformanceTracker; /** tool_execution_start 暂存的问卷入参：首个原生 UI 请求到达即消费；校验失败直接 end 时由 end 清理。 */ pendingAskArgs?: { toolCallId: string; questions: AskBridgeQuestion[] }; /** 活动问卷桥：卡片已下发，后续原生请求按 plan 自动应答。 */ askBridge?: AskBridgeState; queueImages: StagedQueueImage[] }
+interface Running { firstPromptSending?: boolean; modelRefreshReady?: boolean; modelRefreshRevision?: number; modelRefreshDone?: number; modelRefreshTask?: Promise<PiModelRefresh>; modelRefreshWork?: ModelRefreshWork; modelRefreshUncertain?: boolean; modelSwitching?: number; recheckTimer?: ReturnType<typeof setTimeout>; stopQueueSnapshot?: QueuedInput[]; settlement?: { token: string; timer: ReturnType<typeof setTimeout> }; activity: number; /** 假 running 自愈用：全部 pi 事件计数与最近事件时刻 */ eventCount: number; lastEventAt: number; verifying?: boolean; promptSequence: number; retryUncertain: boolean; stopUnconfirmed: boolean; retry: RetryGroups; retryReady: boolean; retryEntryId?: string; deferredQueue: QueuedInput[]; stopEpoch: number; policyReady: boolean; client: PiRpcClient; view: PiRun; input: { cwd: string; trustProject: boolean; permission: AccessMode; executionMode?: Exclude<AccessMode, 'plan'>; file: string; origin: string; sidecarOf?: string; systemPrompt?: string; tools?: string[]; model?: string; orchestrator?: OrchestratorPair }; /** Orchestrator 编排：配对、状态机、当前任务与本回合清单工具计数。 */ orchestrator?: { machine: OrchestratorMachine; taskId?: string; planToolCalls: number; dispatching?: boolean; userMode: AccessMode; awaitingRevision?: number; ended?: boolean; turnError?: string }; dialogs: Map<string, { timer?: ReturnType<typeof setTimeout>; method: string; request: PiUiRequest }>; /** 第三方 ask 插件在供题（desktop-ask 未随会话加载）——事件层把其原生问卷桥接成桌面卡片。 */ thirdPartyAsk: boolean; /** 输出速度采样器（当前连接内有效完成调用；launch 新建 → 断开/重连从零，历史不回推）。 */ outputPerformance: OutputPerformanceTracker; /** tool_execution_start 暂存的问卷入参：首个原生 UI 请求到达即消费；校验失败直接 end 时由 end 清理。 */ pendingAskArgs?: { toolCallId: string; questions: AskBridgeQuestion[] }; /** 活动问卷桥：卡片已下发，后续原生请求按 plan 自动应答。 */ askBridge?: AskBridgeState; queueImages: StagedQueueImage[] }
 
 export class PiBackend {
   private active = new Map<string, Running>();
@@ -742,6 +742,20 @@ export class PiBackend {
     if (event.type === 'extension_error' && run.retry.recovering &&
       (event.extensionPath === `command:desktop-retry-${generation}` || event.event === 'send_message')) {
       run.retry.fail(event.error || 'Desktop continuation failed');
+    }
+    const orch = run.orchestrator;
+    if (orch?.taskId) {
+      if (event.type === 'agent_start') { orch.ended = false; orch.turnError = undefined; }
+      if (event.type === 'message_end' && event.message?.role === 'assistant') {
+        const reason = event.message.stopReason;
+        orch.turnError = reason === 'error' || reason === 'aborted' ? String(event.message.errorMessage || reason) : undefined;
+      }
+      if (event.type === 'agent_end') orch.ended = true;
+      // Consume one genuine end before settlement can affect run status or advance a role.
+      if (event.type === 'agent_settled' && !run.stopUnconfirmed) {
+        if (!orch.ended) return;
+        orch.ended = false;
+      }
     }
     if (event.type === 'tool_execution_end' && event.toolName === PLAN_TOOL_NAME && run.orchestrator && !(event as any).isError) run.orchestrator.planToolCalls += 1;
     if (['agent_start', 'message_start', 'auto_retry_start', 'agent_settled'].includes(event.type)) ++run.activity;
@@ -1525,6 +1539,14 @@ export class PiBackend {
     const o = run.orchestrator; if (!o || !o.taskId || o.dispatching) return;
     const epoch = run.stopEpoch, generation = run.view.generation, taskId = o.taskId;
     const before = o.machine.task(taskId); if (!before || ['done', 'blocked', 'cancelled'].includes(before.phase)) { this.emitOrchestrator(run); return; }
+    if (o.turnError) {
+      o.machine.cancel(taskId);
+      run.view.error = o.turnError;
+      run.view.planReady = false;
+      await this.setEffectiveMode(run.view.key, o.userMode);
+      this.emitOrchestrator(run);
+      return;
+    }
     if (o.userMode === 'plan' && before.activeRole === 'planner' && o.planToolCalls > 0 && !approval) {
       o.awaitingRevision = before.planRevision + 1;
       run.view.planReady = true;
@@ -1560,7 +1582,11 @@ export class PiBackend {
       await run.client.request('prompt', { message: '/desktop-retry-' + generation + '-handoff ' + JSON.stringify(payload) });
     } catch (error) {
       run.view.error = `Orchestrator 续跑失败：${String((error as Error).message || error)}`;
-      o.machine.cancel(taskId); this.emitOrchestrator(run);
+      if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch) return;
+      o.machine.cancel(taskId);
+      run.view.planReady = false;
+      await this.setEffectiveMode(run.view.key, o.userMode);
+      this.emitOrchestrator(run);
     } finally { o.dispatching = false; }
   }
   async setAccessMode(key: string, mode: AccessMode): Promise<PiRun> {

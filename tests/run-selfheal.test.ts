@@ -192,12 +192,15 @@ it('agent_end 正常但 agent_settled 丢失：主动 get_state 核实后立即�
   const { backend, events } = setup();
   const view = await backend.connect({ cwd: process.cwd(), trustProject: false, permission: 'ask' });
   const t0 = Date.now();
+  const beforePrompt = events.length;
   await backend.prompt(view.key, '/endnosettle', 'followUp');
   // agent_end 立即触发核实，get_state（fake-pi isStreaming=false）回来即 idle——无需 backdate、
   // 无需手动 stuckScan（旧逻辑要静默满 120s 才兜底）。
   await vi.waitFor(() => {
-    const last = runEvents(events).at(-1)!;
-    expect(last.run.status).toBe('idle');
+    const turns = runEvents(events.slice(beforePrompt));
+    expect(turns.some(e => e.run.status === 'running')).toBe(true);
+    expect(turns.at(-1)?.run.status).toBe('idle');
+    expect(turns.at(-1)?.run.timing?.endedAt).toBeGreaterThan(0);
   }, { timeout: 8000, interval: 50 });
   expect(Date.now() - t0).toBeLessThan(10_000); // 远小于 120s 静默窗
   const run = (backend as any).active.get(view.key);
@@ -247,10 +250,13 @@ it('假 idle 自愈：agent_start 丢失 run 卡 idle 而 pi 实际在跑（转�
 it('idle 对账不误翻：文件新鲜但 pi 真空闲（get_state isStreaming=false）保持 idle', async () => {
   const { backend, events } = setup();
   const view = await backend.connect({ cwd: process.cwd(), trustProject: false, permission: 'ask' });
+  const beforePrompt = events.length;
   await backend.prompt(view.key, '/endnosettle', 'followUp');
   await vi.waitFor(() => {
-    const last = runEvents(events).at(-1)!;
-    expect(last.run.status).toBe('idle');
+    const turns = runEvents(events.slice(beforePrompt));
+    expect(turns.some(e => e.run.status === 'running')).toBe(true);
+    expect(turns.at(-1)?.run.status).toBe('idle');
+    expect(turns.at(-1)?.run.timing?.endedAt).toBeGreaterThan(0);
   }, { timeout: 8000, interval: 50 });
   const mark = events.length;
   // 模拟扩展/历史落盘导致 mtime 新鲜，但 pi 并未在跑：探针不得翻 running。
