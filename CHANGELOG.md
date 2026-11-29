@@ -9,14 +9,14 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 #### Added
 
-- Orchestrator dual-model orchestration (main-process slice): when a session is given a planner/executor pair, one user send runs through plan (A) → execute (B) → review (A) in the same pi session. If the planner revises the checklist during review, the executor is dispatched again (up to 2 reworks per task by default). Pure Q&A only uses the planner. Stop cancels immediately. Model-menu entry and the settings page for choosing the pair ship in the next slice.
+- Orchestrator dual-model orchestration (main-process slice): when a session is given a planner/executor pair, one user send runs through plan (A) → execute (B) → review (A) in the same pi session. If the planner revises the checklist during review, the executor is dispatched again (up to 2 reworks per task by default). Pure Q&A only uses the planner. Stop cancels immediately. Choose the two models and their thinking levels in Settings → Models, then select Orchestrator in a new conversation. Explicit plan mode waits for approval of each revised plan. Expand the handoff timeline to see which role ran.
 - Leaving plan mode now restores the tool registry in the same process for Orchestrator sessions, so the executor can write files without restarting the session.
 
 #### 中文
 
 #### 新增
 
-- Orchestrator 双模型编排（主进程切片）：会话选定规划者/执行者配对后，一次发送在同一 pi 会话内按「规划 A → 执行 B → 复核 A」自动交替；复核时规划者修订清单会重新派发执行者（每条任务默认最多 2 次返工）。纯问答只走规划者；停止立即取消。模型菜单入口与设置页配对选择在下一切片交付。
+- Orchestrator 双模型编排（主进程切片）：会话选定规划者/执行者配对后，一次发送在同一 pi 会话内按「规划 A → 执行 B → 复核 A」自动交替；复核时规划者修订清单会重新派发执行者（每条任务默认最多 2 次返工）。纯问答只走规划者；停止立即取消。在「设置 → 模型」选择两个模型与思考等级，然后在新会话的模型菜单选择 Orchestrator。显式计划模式会等待批准每一版计划，可展开交接记录查看执行角色。
 - Orchestrator 会话离开计划模式时在同一进程恢复工具注册表，执行者无需重启会话即可写文件。
 
 ## [0.1.57] - 2026-11-27

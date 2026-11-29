@@ -202,11 +202,11 @@
 **验收**：
 - 模型服务侧实际收到的回合序列严格等于阶段序列（A→B→A→B→A），同一 sessionFile 不变。
 - 阶段切换以 `agent_settled` 为界，等上一角色真正结算后才切模型续跑；重复结算幂等，不产生重复交接。
-- 续跑指令带 `[orchestrator-continue]` 前缀标识为内部事件，不开启新任务；真正的用户发送在历史里只有一条。
+- 续跑写入 `desktop-orchestrator-continue` 自定义消息，渲染层根据消息类型折叠。用户即使输入相同文字也保留原文。
 - 运行中点停止后零续跑、零新模型请求；两个会话并行时模型请求按会话归属，互不串模型。
 - 阶段 ↔ 权限联动：执行阶段切回用户批准的执行权限，规划/复核阶段回到只读 plan。
 
-**状态**：满足（主进程切片 1；模型菜单入口与设置页配对为切片 2，未交付）。
+**状态**：已接入新会话的模型菜单与设置页。规划者和执行者可分别选择模型及思考等级；草稿选择按项目保存。显式 plan 在每次交付新计划时等待当前任务与版本的批准。
 
 **上游依赖**：pi `set_model` RPC 不持久化为全局默认模型；`desktop_update_plan` 工具名。
 
@@ -220,7 +220,7 @@
 
 **验收**：
 - Orchestrator 会话 plan 冷启动不传 `--tools` 硬白名单（pi 的 `--tools` 是进程级 allowlist，被排除的内置工具连注册表都不进）。
-- 策略扩展进入 plan 时 `narrowToPlan` 收窄 active 集；离开 plan（控制文件变更或审批选「完全访问」）时 `restoreFromPlan` 恢复进入前快照 + 全部扩展工具。
+- 策略扩展进入 plan 时 `narrowToPlan` 收窄 active 集；离开 plan（控制文件变更或审批选「完全访问」）时 `restoreFromPlan` 恢复进入前已启用的工具集合。
 - 规划/复核回合广播的工具集不含 write，执行回合含 write，且 write 真实落盘成功（无 "Tool write not found"）。
 
 **状态**：满足（Orchestrator 会话）；非 Orchestrator 的 plan 冷启动仍保留 `--tools` 硬白名单，运行时切 plan 的既有路径不受影响。
