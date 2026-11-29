@@ -93,6 +93,7 @@ PI Desktop 通过 pi 的 RPC 模式驱动本地 pi。CLI 会话从磁盘发现�
 <table>
 <thead><tr><th>版本</th><th>发布内容</th></tr></thead>
 <tbody>
+<tr><td><strong>0.1.60</strong></td><td>已有会话可保留草稿和历史切换到 Orchestrator。在当前对话中查看目标列表，选择要聚焦的目标。</td></tr>
 <tr><td><strong>0.1.59</strong></td><td>在「设置 → 模型」配置规划者与执行者，然后在新会话中选择 Orchestrator。展开时间线即可查看每次角色交接。</td></tr>
 <tr><td><strong>0.1.58</strong></td><td><ul><li>新任务显示项目配置的模型。如果运行时选中的供应商或模型不同，Desktop 会在发送首条消息前列出两者。确认只对当前会话生效。新任务页手选的模型只使用一次。</li><li>内置 pi 升至 1.7.0，并支持本机 pi 1.7.x。使用已移除的安装遥测 API 的第三方扩展需要适配。</li></ul></td></tr>
 <tr><td><strong>0.1.57</strong></td><td><ul><li>内置 pi 升至 1.6.1。如果你之前开启了缓存未命中提示，用 1.6.1 保存设置后退回 1.6.0，需要手动重新开启该提示。</li><li>项目侧栏折叠后，聊天区收回宽度。隧道重连后会清除之前的错误提示。</li></ul></td></tr>
@@ -102,7 +103,6 @@ PI Desktop 通过 pi 的 RPC 模式驱动本地 pi。CLI 会话从磁盘发现�
 <tr><td><strong>0.1.53</strong></td><td><ul><li><strong>任务运行中侧栏菊花不再失明</strong>：运行开始事件丢失时，会话此前会整回合卡在「空闲」态（无菊花、计时与停止失效），而 agent 实际一直在工作。看门狗现在双向对账——转写仍在增长的 idle 会话会向 pi 核实并自动拉直为运行中；真空闲会话绝不误翻。</li></ul></td></tr>
 <tr><td><strong>0.1.52</strong></td><td><ul><li><strong>内置 pi 运行时升级到 1.5.2</strong>：工作目录被移动/删除的会话现在可以分叉到当前目录（恢复时提供 继续/分叉/取消），并修复 <code>/import</code> 重复副本与 OAuth 版本号过期问题；无 breaking change。</li></ul></td></tr>
 <tr><td><strong>0.1.51</strong></td><td><ul><li><strong>从 Finder/程序坞启动后语言服务器诊断恢复正常</strong>：GUI 启动的 app 此前只继承系统最小 PATH，pi-lens 以 <code>env node</code> shebang 拉起的 <code>typescript-language-server</code> 直接失败，每个 TypeScript 文件都提示「LSP 不可用」。现在启动时把磁盘上真实存在的 Homebrew/本地 bin 目录补进 PATH，所有子进程继承。</li></ul></td></tr>
-<tr><td><strong>0.1.50</strong></td><td><ul><li><strong>修复 v0.1.47 起会话无法启动</strong>（"Cannot read properties of null"）：任务清单工具被双注册——Desktop 内置策略扩展与必选共用 npm 包各注册一份。现在装了共用包时内置副本自动让位（包缺失时仍兜底加载），包注册也不会再把同一插件以不同版本写法追加两遍。</li></ul></td></tr>
 </tbody>
 </table>
 
