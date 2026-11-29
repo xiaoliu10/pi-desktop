@@ -3,21 +3,17 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
-## [Unreleased]
+## [0.1.59] - 2026-11-29
 
 ### English
 
-#### Added
+- Choose a planner and an executor in Settings → Models, then select Orchestrator in a new conversation. Each model has its own thinking level. Both work in the same conversation, and you can expand the timeline to see each handoff.
+- The planner handles questions on its own. For implementation tasks, the executor works within your chosen permissions and the planner reviews the result. In explicit plan mode, execution waits for your approval of the current plan revision. You can set how often the planner may send work back for revision. The default is twice per task.
 
-- Orchestrator dual-model orchestration (main-process slice): when a session is given a planner/executor pair, one user send runs through plan (A) → execute (B) → review (A) in the same pi session. If the planner revises the checklist during review, the executor is dispatched again (up to 2 reworks per task by default). Pure Q&A only uses the planner. Stop cancels immediately. Choose the two models and their thinking levels in Settings → Models, then select Orchestrator in a new conversation. Explicit plan mode waits for approval of each revised plan. Expand the handoff timeline to see which role ran.
-- Leaving plan mode now restores the tool registry in the same process for Orchestrator sessions, so the executor can write files without restarting the session.
+### 中文
 
-#### 中文
-
-#### 新增
-
-- Orchestrator 双模型编排（主进程切片）：会话选定规划者/执行者配对后，一次发送在同一 pi 会话内按「规划 A → 执行 B → 复核 A」自动交替；复核时规划者修订清单会重新派发执行者（每条任务默认最多 2 次返工）。纯问答只走规划者；停止立即取消。在「设置 → 模型」选择两个模型与思考等级，然后在新会话的模型菜单选择 Orchestrator。显式计划模式会等待批准每一版计划，可展开交接记录查看执行角色。
-- Orchestrator 会话离开计划模式时在同一进程恢复工具注册表，执行者无需重启会话即可写文件。
+- 在「设置 → 模型」分别选择规划者、执行者和各自的思考等级，再在新会话的模型菜单中选择 Orchestrator。两个模型共用同一段对话，展开时间线即可查看每次交接。
+- 纯问答由规划者直接回答。需要实施的任务由执行者按你选择的权限处理，再由规划者复核。显式计划模式会等待你批准当前版本的计划。每条任务默认最多返工两次，可在设置中调整。
 
 ## [0.1.58] - 2026-11-29
 
