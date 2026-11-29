@@ -1059,7 +1059,17 @@ export class PiBackend {
       if (this.active.get(key) !== run || run.stopEpoch !== epoch) throw new Error('编排任务已停止');
       const task = run.orchestrator.machine.begin(`${run.view.key}-${run.promptSequence}`);
       run.orchestrator.taskId = task.taskId; run.orchestrator.planToolCalls = 0; run.orchestrator.dispatching = false;
-      await this.applyRole(run, 'planner');
+      try {
+        await this.applyRole(run, 'planner');
+      } catch (error) {
+        if (this.active.get(key) === run && run.stopEpoch === epoch && run.orchestrator.taskId === task.taskId) {
+          run.orchestrator.machine.cancel(task.taskId);
+          run.retry.cancel();
+          await this.setEffectiveMode(key, run.orchestrator.userMode);
+          this.emitOrchestrator(run);
+        }
+        throw error;
+      }
       if (this.active.get(key) !== run || run.stopEpoch !== epoch || run.orchestrator.taskId !== task.taskId) throw new Error('编排任务已停止');
       this.emitOrchestrator(run);
     }

@@ -73,6 +73,16 @@ async function harness(script: Script) {
   return { backend, events, requests, project, settledCount, waitSettled };
 }
 
+it.skipIf(!real)('unavailable planner leaves an idle session able to select another model', async () => {
+  const { backend, requests, project } = await harness(() => ({ deltas: [text('ok')], finish: 'stop' }));
+  const run = await backend.connect({ cwd: project, trustProject: false, permission: 'ask',
+    orchestrator: { ...PAIR, planner: { provider: 'orch', modelId: 'removed' } } });
+  await expect(backend.prompt(run.key, '开始', 'followUp')).rejects.toThrow('模型');
+  expect(requests).toHaveLength(0);
+  expect(backend.runs().find(r => r.key === run.key)?.accessMode).toBe('ask');
+  expect((await backend.model(run.key, 'orch', 'model-b')).orchestratorPair).toBeUndefined();
+});
+
 const planCall = (id: string, step: string) => ({ role: 'assistant', tool_calls: [{ index: 0, id, type: 'function', function: { name: 'desktop_update_plan', arguments: JSON.stringify({ plan: [{ step, status: 'in_progress' }] }) } }] });
 const text = (t: string) => ({ role: 'assistant', content: t });
 
