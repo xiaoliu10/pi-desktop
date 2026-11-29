@@ -25,7 +25,7 @@ import { AsyncSubagentActivity, type SubagentActivity } from './async-subagent-a
 import { subagentAsyncRoot } from './subagent-snapshots';
 import { loadContinuations, recordContinuation, resolveContinuation, saveContinuations } from './session-continuations';
 import { OrchestratorMachine, PLAN_TOOL_NAME } from './orchestrator';
-import { readProjectOrchestratorPair } from './settings-service';
+import { readEffectiveOrchestratorPair } from './settings-service';
 import { isOrchestratorPair, type OrchestratorPair } from '../../shared/orchestrator';
 /** prompt 出栈前登记的图片 sidecar：pi 的 queue_update 只回文本，权威队列到达后
  *  按 文本+behavior+出现次序 把图接回。at 用于过期清理（暂存一直未被任何 queue_update
@@ -368,7 +368,51 @@ export class PiBackend {
   }
   private builtinsInFlight = false;
 
-  projectPairFor = (cwd: string): OrchestratorPair | undefined => this.dataDir ? readProjectOrchestratorPair(this.dataDir, cwd) : undefined;
+  projectPairFor = (cwd: string): OrchestratorPair | undefined => this.dataDir ? readEffectiveOrchestratorPair(this.dataDir, cwd) : undefined;
+  /**
+   * Settings changed. Any orchestration whose effective pair (project override or
+   * global fallback) no longer matches the running pair is frozen: cancel the task,
+   * reclaim pi's remote queue so queued follow-ups never reach the old endpoint,
+   * and retain those inputs host-side. The in-flight model response is allowed to
+   * finish; no new request is dispatched because the task is now terminal.
+   */
+  onOrchestratorPreferencesChanged() {
+    if (!this.dataDir) return;
+    for (const run of this.active.values()) {
+      if (!run.input.orchestrator) continue;
+      let effective: OrchestratorPair | undefined;
+      try { effective = readEffectiveOrchestratorPair(this.dataDir, run.input.cwd); }
+      catch { effective = undefined; } // corrupted config: fail closed below
+      if (effective && samePair(effective, run.input.orchestrator)) continue;
+      void this.freezeOrchestrationForPairChange(run);
+    }
+  }
+  private async freezeOrchestrationForPairChange(run: Running) {
+    if (run.orchestrator?.taskId) {
+      run.orchestrator.awaitingRevision = undefined;
+      run.view.planReady = false;
+      run.orchestrator.machine.cancel(run.orchestrator.taskId);
+      this.emitOrchestrator(run);
+    }
+    run.retry.cancel();
+    try {
+      const remote = await run.client.request('clear_queue') as { steering?: string[]; followUp?: string[] } | undefined;
+      if (this.active.get(run.view.key) !== run) return;
+      const snapshot = [...(run.view.queue ?? [])];
+      const retained: QueuedInput[] = [];
+      for (const kind of ['steering', 'followUp'] as const) {
+        for (const text of remote?.[kind] ?? []) {
+          const behavior = kind === 'steering' ? 'steer' as const : 'followUp' as const;
+          const at = snapshot.findIndex(q => q.text === text && q.behavior === behavior);
+          retained.push(at >= 0 ? snapshot.splice(at, 1)[0] : { text, behavior });
+        }
+      }
+      run.deferredQueue = [...retained, ...run.deferredQueue];
+      run.view.queue = [...run.deferredQueue];
+      run.view.pending = run.deferredQueue.length;
+      this.emit({ type: 'run', run: { ...run.view } });
+    } catch { /* clear failed: the task is already cancelled and checkProjectPair blocks further sends */ }
+  }
 
   private async launch(input: Running['input'], key = fileKey(input.file)): Promise<PiRun> {
     if (!fs.existsSync(this.policyPath)) throw new Error("Desktop 工具权限扩展缺失，无法启动执行会话。");
@@ -1051,18 +1095,10 @@ export class PiBackend {
     if (!text.trim() || text.length > 200_000) throw new Error('输入为空或超过 200000 字符');
     const run = this.get(key); this.assertModelsUnlocked(run);
     if (run.orchestrator) {
-      const configured = this.projectPairFor(run.input.cwd);
-      if (configured && !samePair(configured, run.input.orchestrator!)) {
-        const task = run.orchestrator.taskId && run.orchestrator.machine.task(run.orchestrator.taskId);
-        if (run.view.status !== 'idle' || run.orchestrator.dispatching || (task && !['done','cancelled','blocked'].includes(task.phase))) {
-          throw new Error('项目编排配对已更改，请先停止当前任务。');
-        }
-        run.input.orchestrator = run.view.orchestratorPair = configured;
-        run.orchestrator.machine = new OrchestratorMachine(configured);
-        run.orchestrator.taskId = undefined;
-        run.view.orchestrator = undefined;
-        this.emitOrchestrator(run);
-      }
+      // Fail closed: a changed/unavailable pair is reported, never silently swapped.
+      // onOrchestratorPreferencesChanged already cancels the old task and reclaims its
+      // queue; the next user task re-enters through connect/enable with the new pair.
+      this.checkProjectPair(run);
     }
     const expected = run.view.firstPromptModel;
     if (expected || firstPrompt) {
@@ -1498,6 +1534,9 @@ export class PiBackend {
    */
   async queueEdit(key: string, op: import('../../shared/pi').PiQueueOp) {
     const run = this.get(key);
+    // Fail closed before any remote clear_queue: a changed/unavailable project pair must
+    // never let a queue edit wipe pi's remote inputs and lose the other follow-ups.
+    this.checkProjectPair(run);
     if (run.view.status !== 'running' && run.view.status !== 'starting' && !(run.view.status === 'idle' && run.deferredQueue.length)) throw new Error('仅在任务运行中可以管理追问队列');
     if (run.retry.holding || run.deferredQueue.length) {
       const remoteCount = (run.view.queue?.length ?? 0) - run.deferredQueue.length;
@@ -1564,8 +1603,14 @@ export class PiBackend {
   }
   private checkProjectPair(run: Running) {
     if (!run.input.orchestrator) return;
+    // 无 dataDir 的测试/内嵌 backend 没有持久化配对：默认信任 connect 传入的配对，
+    // 但测试可通过 projectPairFor 注入 override 来验证 fail-closed。
     const configured = this.projectPairFor(run.input.cwd);
-    if (configured && !samePair(configured, run.input.orchestrator)) throw new Error('项目编排配对已更改，请重新发送任务。');
+    if (!configured) {
+      if (this.dataDir) throw new Error('Orchestrator 配对不可用，请重新配置项目或全局配对。');
+      return;
+    }
+    if (!samePair(configured, run.input.orchestrator)) throw new Error('项目编排配对已更改，请重新发送任务。');
   }
   private async applyRole(run: Running, role: 'planner' | 'executor') {
     this.checkProjectPair(run);

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { SettingsService } from '../src/main/pi/settings-service';
+import { SettingsService, readEffectiveOrchestratorPair } from '../src/main/pi/settings-service';
 import type { PiHost } from '../src/main/pi/host';
 import { isOrchestratorPair, type OrchestratorPair } from '../src/shared/orchestrator';
 
@@ -28,6 +28,23 @@ it('round trips both role identities, optional thinking and zero reworks, then r
   service().savePreferences({ orchestratorPair: null });
   expect(service().preferences().orchestratorPair).toBeUndefined();
   expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ behavior: 'steer' });
+});
+
+it('resolves the effective pair with project override, global fallback and symlink canonical keys', () => {
+  const { service, file } = fixture();
+  const global = { ...pair, reworkLimit: 0 };
+  const personal = { ...pair, planner: { provider: 'personal', modelId: 'p' } };
+  service().savePreferences({ orchestratorPair: global });
+  const link = path.join(fs.realpathSync(path.dirname(file)), 'aqa-link');
+  const real = path.join(fs.realpathSync(path.dirname(file)), 'aqa-real');
+  fs.mkdirSync(real); fs.symlinkSync(real, link);
+  service().savePreferences({ orchestratorProjectPair: { cwd: link, pair: personal } });
+  expect(readEffectiveOrchestratorPair(path.dirname(file), link)).toEqual(personal);
+  expect(readEffectiveOrchestratorPair(path.dirname(file), real)).toEqual(personal);
+  service().savePreferences({ orchestratorProjectPair: { cwd: link, pair: null } });
+  expect(readEffectiveOrchestratorPair(path.dirname(file), real)).toEqual(global);
+  service().savePreferences({ orchestratorPair: null });
+  expect(readEffectiveOrchestratorPair(path.dirname(file), real)).toBeUndefined();
 });
 
 it('persists project overrides independently and restores inheritance only on explicit removal', () => {

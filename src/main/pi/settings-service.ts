@@ -1,4 +1,4 @@
-import { isOrchestratorPair } from '../../shared/orchestrator';
+import { isOrchestratorPair, type OrchestratorPair } from '../../shared/orchestrator';
 import type { ProjectUpdate } from '../../shared/projects';
 import { isAccessMode, type AccessMode } from '../../shared/access-mode';
 import fs from 'node:fs';
@@ -37,6 +37,16 @@ export function readProjectOrchestratorPair(dataDir: string, cwd: string) {
   const pair: unknown = pairs[key];
   if (!isOrchestratorPair(pair)) throw new Error('项目编排配对无效，请重新配置。');
   return pair;
+}
+/**
+ * Effective pair for a run directory: a stored project override (including a
+ * symlink alias, resolved through canonical()) wins; otherwise fall back to the
+ * global pair. Returns undefined only when neither is configured.
+ */
+export function readEffectiveOrchestratorPair(dataDir: string, cwd: string): OrchestratorPair | undefined {
+  return readProjectOrchestratorPair(dataDir, cwd)
+    ?? readJson(path.join(dataDir, 'desktop-preferences.json')).orchestratorPair
+    ?? undefined;
 }
 export class SettingsService {
   constructor(private host: PiHost, private dataDir: string, private policyDir: string) {}

@@ -340,6 +340,30 @@ it('queueEdit removes, edits and promotes queued follow-ups via clear + re-queue
  await expect(backend.queueEdit(run.key,{type:'edit',index:0,text:'  '})).rejects.toThrow('内容为空');
  await backend.stop(run.key);
 });
+it('rejects queueEdit before clearing the remote queue when the project pair changed', async () => {
+ const root2 = fs.mkdtempSync(path.join(os.tmpdir(),'queue-pair-')); roots.push(root2);
+ const owned2 = path.join(root2,'desktop'); fs.mkdirSync(owned2,{recursive:true});
+ const dataDir = path.join(root2,'data'); fs.mkdirSync(dataDir,{recursive:true});
+ const pairA = { planner:{provider:'test',modelId:'fake-model'}, executor:{provider:'test',modelId:'fake-model'}, reworkLimit:0 };
+ const pairB = { planner:{provider:'other',modelId:'gone'}, executor:{provider:'other',modelId:'gone'}, reworkLimit:0 };
+ fs.writeFileSync(path.join(dataDir,'desktop-preferences.json'), JSON.stringify({ orchestratorProjectPairs:{ [fs.realpathSync(root2)]: pairA } }));
+ const index2 = new SessionIndex([root2,owned2],owned2);
+ const backend2 = new PiBackend({executable:path.resolve('tests/fixtures/fake-pi.mjs'),version:'0.85.1',supported:true,agentDir:root2,sessionDirs:[root2],diagnostics:[]},index2,owned2,path.resolve('extensions/desktop-policy/index.mjs'),()=>{},dataDir); backends.push(backend2);
+ const run = await backend2.connect({cwd:root2,trustProject:false,permission:'ask',orchestrator:pairA});
+ const long = backend2.prompt(run.key,'开始任务','followUp');
+ await vi.waitFor(()=>expect(backend2.runs()[0].status).toBe('running'));
+ await backend2.prompt(run.key,'q1','followUp'); await backend2.prompt(run.key,'q2','followUp');
+ await vi.waitFor(()=>expect(backend2.runs()[0].pending).toBe(2));
+ const client = (backend2 as any).active.get(run.key).client;
+ const request = vi.spyOn(client, 'request');
+ // 只改磁盘偏好、不触发全局冻结通知：queueEdit 自身必须在任何远端操作前 fail-closed。
+ fs.writeFileSync(path.join(dataDir,'desktop-preferences.json'), JSON.stringify({ orchestratorProjectPairs:{ [fs.realpathSync(root2)]: pairB } }));
+ await expect(backend2.queueEdit(run.key,{type:'edit',index:0,text:'changed'})).rejects.toThrow('配对');
+ // 前置拒绝：clear_queue 绝不能在配对校验之前发出，否则远端队列已被清空、追问丢失。
+ expect(request.mock.calls.filter(([cmd]) => cmd === 'clear_queue')).toHaveLength(0);
+ await long; backend2.stop(run.key);
+});
+
 it('reads back xhigh, max and off from the CLI after switching',async()=>{
  const {root,backend}=setup(); const run=await backend.connect({cwd:root,trustProject:false,permission:'ask'});
  for (const level of ['xhigh','max','off'] as const) {
@@ -492,6 +516,53 @@ it('re-registers wiped package registrations after the pi process exits', async 
  backend.close(view.key);
  // child exit -> closed -> repairPackages 必须把注册补回
  await vi.waitFor(()=>{const s=JSON.parse(fs.readFileSync(path.join(root,'settings.json'),'utf8'));expect(s.packages).toContain('npm:pi-web-access');},{timeout:5000,interval:100});
+});
+
+it('freezes an in-flight orchestration and reclaims queued follow-ups when the project pair changes', async () => {
+ const root2 = fs.mkdtempSync(path.join(os.tmpdir(),'pair-change-')); roots.push(root2);
+ const owned2 = path.join(root2,'desktop'); fs.mkdirSync(owned2,{recursive:true});
+ const dataDir = path.join(root2,'data'); fs.mkdirSync(dataDir,{recursive:true});
+ const pairA = { planner:{provider:'test',modelId:'fake-model'}, executor:{provider:'test',modelId:'fake-model'}, reworkLimit:0 };
+ const pairB = { planner:{provider:'test',modelId:'fake-model'}, executor:{provider:'other',modelId:'gone'}, reworkLimit:1 };
+ fs.writeFileSync(path.join(dataDir,'desktop-preferences.json'), JSON.stringify({ orchestratorProjectPairs: { [fs.realpathSync(root2)]: pairA } }));
+ const index2 = new SessionIndex([root2,owned2],owned2);
+ const backend2 = new PiBackend({executable:path.resolve('tests/fixtures/fake-pi.mjs'),version:'0.85.1',supported:true,agentDir:root2,sessionDirs:[root2],diagnostics:[]},index2,owned2,path.resolve('extensions/desktop-policy/index.mjs'),()=>{},dataDir); backends.push(backend2);
+ const run = await backend2.connect({cwd:root2,trustProject:false,permission:'ask',orchestrator:pairA});
+ const internalsBefore = (backend2 as any).active.get(run.key);
+ const request = vi.spyOn(internalsBefore.client, 'request');
+ const long = backend2.prompt(run.key,'开始任务','followUp');
+ await vi.waitFor(()=>expect(backend2.runs()[0].status).toBe('running'));
+ await backend2.prompt(run.key,'排队追问-唯一标记','followUp');
+ await vi.waitFor(()=>expect(backend2.runs()[0].pending).toBe(1));
+ request.mockClear();
+ fs.writeFileSync(path.join(dataDir,'desktop-preferences.json'), JSON.stringify({ orchestratorProjectPairs: { [fs.realpathSync(root2)]: pairB } }));
+ backend2.onOrchestratorPreferencesChanged();
+ await long;
+ // clear_queue 被调用来回收 pi 远端队列，但旧端点不再收到任何 prompt（含排队追问）。
+ await vi.waitFor(()=>expect(request.mock.calls.filter(([cmd]) => cmd === 'clear_queue')).not.toHaveLength(0));
+ expect(request.mock.calls.filter(([cmd]) => cmd === 'prompt')).toHaveLength(0);
+ expect(backend2.runs()[0].queue?.map(q=>q.text)).toContain('排队追问-唯一标记');
+ expect(backend2.runs()[0].orchestrator?.phase).toBe('cancelled');
+});
+
+it('cancels the active task when a project override is removed, instead of continuing the old handoff', async () => {
+ const root2 = fs.mkdtempSync(path.join(os.tmpdir(),'pair-remove-')); roots.push(root2);
+ const owned2 = path.join(root2,'desktop'); fs.mkdirSync(owned2,{recursive:true});
+ const dataDir = path.join(root2,'data'); fs.mkdirSync(dataDir,{recursive:true});
+ const pairA = { planner:{provider:'test',modelId:'fake-model'}, executor:{provider:'test',modelId:'fake-model'}, reworkLimit:0 };
+ const global = { planner:{provider:'global',modelId:'g'}, executor:{provider:'global',modelId:'g'}, reworkLimit:2 };
+ fs.writeFileSync(path.join(dataDir,'desktop-preferences.json'), JSON.stringify({ orchestratorPair: global, orchestratorProjectPairs: { [fs.realpathSync(root2)]: pairA } }));
+ const index2 = new SessionIndex([root2,owned2],owned2);
+ const backend2 = new PiBackend({executable:path.resolve('tests/fixtures/fake-pi.mjs'),version:'0.85.1',supported:true,agentDir:root2,sessionDirs:[root2],diagnostics:[]},index2,owned2,path.resolve('extensions/desktop-policy/index.mjs'),()=>{},dataDir); backends.push(backend2);
+ const run = await backend2.connect({cwd:root2,trustProject:false,permission:'ask',orchestrator:pairA});
+ const long = backend2.prompt(run.key,'开始任务','followUp');
+ await vi.waitFor(()=>expect(backend2.runs()[0].status).toBe('running'));
+ const prefs = JSON.parse(fs.readFileSync(path.join(dataDir,'desktop-preferences.json'),'utf8'));
+ delete prefs.orchestratorProjectPairs[fs.realpathSync(root2)];
+ fs.writeFileSync(path.join(dataDir,'desktop-preferences.json'), JSON.stringify(prefs));
+ backend2.onOrchestratorPreferencesChanged();
+ await long;
+ expect(backend2.runs()[0].orchestrator?.phase).toBe('cancelled');
 });
 
 it('gates ordinary Desktop first prompts against the RPC model without trusting project resources', async () => {
