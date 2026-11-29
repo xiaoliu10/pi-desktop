@@ -2580,7 +2580,7 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
             permission: prefs.sessionAccessModes?.[selected] ?? prefs.permission ?? 'ask' });
           if (get().selectedKey !== selected) return;
           const updated = await window.localPi.enableOrchestrator(current.key, current.generation, pair);
-          if (get().selectedKey === selected && updated.key !== selected) get().selectSession(updated.key);
+          if (updated.key !== selected && adoptHistoryTarget(selected, updated.key)) void refreshHistory();
         }).finally(() => set({ connecting: false }));
         return;
       }

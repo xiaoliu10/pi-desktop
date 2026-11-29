@@ -1644,7 +1644,8 @@ export class PiBackend {
     } catch (error) {
       if (!this.active.has(key)) {
         if (firstModel) this.firstPromptModels.set(key, firstModel);
-        await this.launch(original, key);
+        const model = run.view.model;
+        await this.launch({ ...original, model: model ? `${model.provider}/${model.id}` : original.model }, key);
       }
       throw error;
     }

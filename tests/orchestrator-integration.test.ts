@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { afterEach, expect, it, vi } from 'vitest';
+import { PiRpcClient } from '../src/main/pi/rpc-client';
 import { PiBackend } from '../src/main/pi/backend';
 import { SessionIndex } from '../src/main/pi/session-index';
 import { discoverPi } from '../src/main/pi/environment';
@@ -78,6 +79,24 @@ async function harness(script: Script, holdExecutor?: Promise<void>) {
   };
   return { backend, events, requests, project, owned, settledCount, waitSettled };
 }
+
+it.skipIf(!real)('restores the selected first-prompt model after a failed switch', async () => {
+  const { backend, project, requests, waitSettled } = await harness(() => ({ deltas: [text('ok')], finish: 'stop' }));
+  const selectedModel = { provider: 'orch', id: 'model-b' };
+  const run = await backend.connectInteractive({ cwd: project, permission: 'ask', trustProject: false, selectedModel });
+  await backend.model(run.key, selectedModel.provider, selectedModel.id);
+  backend.clientFactory = (command, args, cwd, env) => {
+    if (env.PI_DESKTOP_ORCHESTRATOR === '1') throw new Error('injected launch failure');
+    return new PiRpcClient(command, args, cwd, env);
+  };
+  await expect(backend.enableOrchestrator(run.key, run.generation, PAIR)).rejects.toThrow('injected launch failure');
+  const restored = backend.runs()[0];
+  expect(restored.firstPromptModel).toEqual(selectedModel);
+  expect(restored.model?.id).toBe(selectedModel.id);
+  await backend.prompt(run.key, 'first message', 'followUp', undefined, false, { ...selectedModel, generation: restored.generation });
+  await waitSettled(run.key, 0);
+  expect(requests.map(request => request.model)).toEqual([selectedModel.id]);
+});
 
 it.skipIf(!real)('switches an existing idle session and continues its exact history through planner and executor', async () => {
   const {backend, project, requests, waitSettled} = await harness((model,start,turn) => model === 'model-a' && start && turn === 1

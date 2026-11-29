@@ -78,9 +78,11 @@ describe('Orchestrator composer mode', () => {
   });
 
   it('reconnects a selected history before enabling its pair', async () => {
-    update({selectedKey:'history', runs:[], draftText:'draft'});
+    update({view:'chat', selectedKey:'history', runs:[], draftText:'draft'});
     st().pickModel('orchestrator');
     await vi.waitFor(() => expect(api.enableOrchestrator).toHaveBeenCalledWith(run.key, run.generation, pair));
+    expect(st().selectedKey).toBe(run.key);
+    expect(st().draftText).toBe('draft');
     expect(api.connect).toHaveBeenCalledWith({sourceKey:'history',trustProject:false,permission:'ask'});
     expect(api.prompt).not.toHaveBeenCalled();
     expect(api.saveDesktopSettings).not.toHaveBeenCalled();
