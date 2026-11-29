@@ -20,6 +20,9 @@ import './settings.css';
 
 interface SettingsPageProps extends SettingsProps {
   orchestratorPair?: OrchestratorPair;
+  orchestratorProject?: string;
+  projectPair?: OrchestratorPair;
+  onSaveProjectPair?: (pair: OrchestratorPair | null) => Promise<void>;
   onSaveOrchestratorPair?: (pair: OrchestratorPair | null) => Promise<void>;
 }
 
@@ -421,6 +424,7 @@ function ModelsPane(props: SettingsPageProps) {
               <div className="pi-settingrow__desc">{props.defaultModelLabel ?? L.noDefault}</div>
             </div>
           </div>
+          {props.orchestratorProject && props.onSaveProjectPair && <OrchestratorPairSetting key={props.orchestratorProject} project={props.orchestratorProject} pair={props.projectPair} providers={props.providers} onSave={props.onSaveProjectPair} />}
           {props.onSaveOrchestratorPair && <OrchestratorPairSetting pair={props.orchestratorPair} providers={props.providers} onSave={props.onSaveOrchestratorPair} />}
         </div>
       </section>

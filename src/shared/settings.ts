@@ -33,6 +33,7 @@ export interface DesktopPreferences {
   /** 用户在输入框选择的思考等级，跨会话固化。 */
   defaultThinkingLevel?: ThinkingLevel;
   orchestratorPair?: OrchestratorPair;
+  orchestratorProjectPairs?: Record<string, OrchestratorPair>;
   /** 新任务输入框按 home:${cwd} 记忆编排模式。 */
   orchestratorDraftModes?: Record<string, boolean>;
   /** 固定 agent 快捷入口；缺省用 DEFAULT_AGENT_PRESETS。 */
@@ -69,6 +70,7 @@ export interface SettingsSnapshot {
 export type DesktopSettingsPatch = Partial<Pick<DesktopPreferences, 'behavior' | 'permission' | 'shortcuts' | 'sessionRenames' | 'sessionAccessModes' | 'autoArchive' | 'archiveRetentionDays' | 'autoDeleteArchived' | 'autoDeleteArchivedDays' | 'defaultThinkingLevel' | 'openWithApp' | 'memoryAssist' | 'subagentDismissed' | 'orchestratorDraftModes'>> & {
   /** null 显式删除配对。 */
   orchestratorPair?: OrchestratorPair | null;
+  orchestratorProjectPair?: { cwd: string; pair: OrchestratorPair | null };
 };
 export interface SettingsApi {
   settingsSnapshot(cwd?: string): Promise<SettingsSnapshot>;

@@ -1,4 +1,5 @@
 import { contextPrompt, isGoalSelectionCommand, parseContextPrompt, type ContextItem, type ThinkingLevel } from '../../shared/composer';
+import { isOrchestratorPair } from '../../shared/orchestrator';
 import { ORCHESTRATOR_CONTINUE_CUSTOM_TYPE, readOrchestratorContinuation } from '../replica/chat/orchestrator-timeline';
 import { closeTransientPopovers } from '../replica/popovers';
 import { workflowDetails } from '../../shared/subagent-workflow';
@@ -1135,6 +1136,11 @@ export function isOrchestratorDraft(state: Pick<PiReplicaState, 'selectedKey' | 
 }
 export function canEnterOrchestrator(run?: PiRun): boolean {
   return !run || (run.status === 'idle' && !run.pending && !run.planReady && !run.compacting && !run.runningSubagents && run.sidecarOf === undefined);
+}
+export function preferredOrchestratorPair(prefs: PiReplicaState['desktopPreferences'], cwd?: string) {
+  const pairs = prefs?.orchestratorProjectPairs;
+  if (cwd && pairs && Object.hasOwn(pairs, cwd)) return isOrchestratorPair(pairs[cwd]) ? pairs[cwd] : undefined;
+  return prefs?.orchestratorPair;
 }
 export function orchestratorModelLocked(run?: PiRun): boolean {
   if (!run || !(run.orchestratorPair || run.orchestrator)) return false;
@@ -2303,8 +2309,8 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
       const existing = currentRun(state);
       const sourceKey = existing ? undefined : state.selectedKey ?? undefined;
       const orchestratorDraft = isOrchestratorDraft(state);
-      const pair = orchestratorDraft ? state.desktopPreferences?.orchestratorPair : undefined;
-      if (orchestratorDraft && !pair) {
+      let pair = orchestratorDraft ? preferredOrchestratorPair(state.desktopPreferences, state.draftCwd) : undefined;
+      if (orchestratorDraft && state.draftCwd && !pair) {
         get().setDraftText(text);
         openOrchestratorSettings();
         return;
@@ -2354,6 +2360,10 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
               return;
             }
             checkNavigation();
+            if (orchestratorDraft) {
+              pair = preferredOrchestratorPair(get().desktopPreferences, cwd ?? undefined);
+              if (!pair) throw new Error('请先在设置中配置项目的 Orchestrator 配对。');
+            }
             const rememberedMode = state.desktopPreferences?.sessionAccessModes?.[state.selectedKey ?? ''];
             run = await window.localPi!.connect({ sourceKey, cwd: cwd || undefined, trustProject: false, permission: rememberedMode ?? state.draftAccessMode ?? state.desktopPreferences?.permission ?? 'ask', ...(state.previousExecutionMode ? { executionMode: state.previousExecutionMode } : {}), ...(pair ? { orchestrator: pair } : explicit ? { selectedModel: explicit } : {}) });
             checkNavigation();
@@ -2584,9 +2594,11 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
       const enable = combinedId === ORCHESTRATOR_MENU_ID;
       if (orchestratorModelLocked(run)) return;
       const prefs = state.desktopPreferences;
-      if (enable && !prefs?.orchestratorPair) { openOrchestratorSettings(); return; }
-      if (enable && state.selectedKey !== null && prefs?.orchestratorPair) {
-        const selected = state.selectedKey, pair = prefs.orchestratorPair;
+      const projectCwd = state.selectedKey ? (run?.cwd ?? state.sessions.find(session => session.key === state.selectedKey)?.cwd) : state.draftCwd;
+      const pair = preferredOrchestratorPair(prefs, projectCwd);
+      if (enable && !pair && (!state.selectedKey || projectCwd)) { openOrchestratorSettings(); return; }
+      if (enable && state.selectedKey !== null && prefs) {
+        const selected = state.selectedKey;
         if (run?.orchestratorPair || state.archivedKeys.includes(selected) || state.leaf || !canEnterOrchestrator(run)) return;
         set({ connecting: true });
         void attempt(async () => {
@@ -2595,7 +2607,9 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
           const current = currentRun(get()) ?? await window.localPi.connect({ sourceKey: selected, trustProject: false,
             permission: prefs.sessionAccessModes?.[selected] ?? prefs.permission ?? 'ask' });
           if (get().selectedKey !== selected) return;
-          const updated = await window.localPi.enableOrchestrator(current.key, current.generation, pair);
+          const effective = preferredOrchestratorPair(get().desktopPreferences, current.cwd);
+          if (!effective) { openOrchestratorSettings(); return; }
+          const updated = await window.localPi.enableOrchestrator(current.key, current.generation, effective);
           if (updated.key !== selected && adoptHistoryTarget(selected, updated.key)) void refreshHistory();
         }).finally(() => set({ connecting: false }));
         return;

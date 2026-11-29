@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { afterEach, expect, it, vi } from 'vitest';
+import { SettingsService } from '../src/main/pi/settings-service';
 import { PiRpcClient } from '../src/main/pi/rpc-client';
 import { PiBackend } from '../src/main/pi/backend';
 import { SessionIndex } from '../src/main/pi/session-index';
@@ -31,7 +32,7 @@ const PAIR: OrchestratorPair = { planner: { provider: 'orch', modelId: 'model-a'
 /** 模型服务脚本：按「角色 + 回合内是否已有工具结果」决定回复。 */
 type Script = (model: string, turnStart: boolean, turnIndex: number) => { deltas: any[]; finish: string | null };
 
-async function harness(script: Script, holdExecutor?: Promise<void>) {
+async function harness(script: Script, holdExecutor?: Promise<void>, persisted = false) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'orch-slice1-')));
   roots.push(root);
   const agent = path.join(root, 'agent'); const project = path.join(root, 'project'); const owned = path.join(agent, 'sessions', 'desktop');
@@ -71,14 +72,66 @@ async function harness(script: Script, holdExecutor?: Promise<void>) {
   const env = discoverPi(real === 'bundled' ? { runtime: 'bundled', agentDir: agent } : { executable: real, agentDir: agent }, real === 'bundled' ? { PATH: '' } : { PATH: process.env.PATH }, process.env.PI_TEST_RUNTIME_DIR);
   const index = new SessionIndex([path.join(agent, 'sessions')], owned);
   const events: PiEvent[] = [];
-  const backend = new PiBackend(env, index, owned, path.resolve('extensions/desktop-policy/index.mjs'), e => events.push(e));
+  const backend = new PiBackend(env, index, owned, path.resolve('extensions/desktop-policy/index.mjs'), e => events.push(e), persisted ? root : undefined);
   backends.push(backend);
   const settledCount = (key: string) => events.filter(e => e.type === 'rpc' && e.key === key && e.event.type === 'agent_settled').length;
   const waitSettled = async (key: string, before: number, timeout = 20000) => {
     await vi.waitFor(() => expect(settledCount(key)).toBeGreaterThan(before), { timeout, interval: 100 });
   };
-  return { backend, events, requests, project, owned, settledCount, waitSettled };
+  return { root, backend, events, requests, project, owned, settledCount, waitSettled };
 }
+
+it.skipIf(!real).each(['tool', 'equal override', 'edit race'])('stops the old model and preserves queued input on pair change (%s)', async mode => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let firstExecutor = true;
+  const { root, project, backend, requests } = await harness((model, start, turn) => {
+    if (model === 'model-a' && start && turn === 1) return { deltas: [planCall('plan', 'inspect')], finish: 'tool_calls' };
+    if (model === 'model-b' && firstExecutor && mode === 'tool') {
+      firstExecutor = false;
+      return { deltas: [{role:'assistant', tool_calls:[{index:0,id:'read',type:'function',function:{name:'read',arguments:JSON.stringify({path:'sample.txt'})}}]}], finish:'tool_calls' };
+    }
+    return { deltas: [text('ok')], finish: 'stop' };
+  }, gate, true);
+  fs.writeFileSync(path.join(project, 'sample.txt'), 'sample');
+  const prefs = new SettingsService({} as any, root, '');
+  const global = mode === 'equal override' ? PAIR : { ...PAIR, planner: PAIR.executor };
+  prefs.savePreferences({ orchestratorPair: global, orchestratorProjectPair: {cwd:project, pair:PAIR} });
+  const run = await backend.connect({ cwd:project, permission:'ask', trustProject:false, orchestrator:PAIR });
+  await backend.prompt(run.key, 'task', 'followUp');
+  await vi.waitFor(() => expect(requests.at(-1)?.model).toBe('model-b'), {timeout:10000});
+  const waiting = mode === 'edit race' ? ['QUEUE-X','UNTOUCHED'] : ['QUEUE-X'];
+  const sends: Promise<unknown>[] = [];
+  for (const message of waiting) {
+    sends.push(backend.prompt(run.key, message, 'followUp'));
+    await vi.waitFor(() => expect(backend.runs()[0].queue?.some(q => q.text === message && !q.pendingSync)).toBe(true));
+  }
+  const before = requests.length;
+  const edit = mode === 'edit race' ? expect(backend.queueEdit(run.key, {type:'edit', index:0, text:'edited'})).rejects.toThrow('配对') : undefined;
+  prefs.savePreferences({orchestratorProjectPair:{cwd:project, pair:null}});
+  try { await backend.onOrchestratorPreferencesChanged(); } finally { release(); }
+  await Promise.all([...sends, edit]);
+  expect(backend.runs()[0].orchestrator?.phase).toBe('cancelled');
+  expect(backend.runs()[0].queue?.map(q => q.text)).toEqual(waiting);
+  expect((await backend.stop(run.key)).followUp).toEqual(waiting);
+  await backend.prompt(run.key, 'next explicit task', 'followUp');
+  await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'), {timeout:10000});
+  expect(requests.slice(before).map(r => [r.model, r.lastRole])).toEqual([[global.planner.modelId, 'user']]);
+}, 30000);
+
+it.skipIf(!real)('routes stale project selections to the private pair and blocks an unavailable override', async () => {
+  const {backend, project, requests, waitSettled} = await harness(() => ({deltas:[text('ok')],finish:'stop'}));
+  const personal = {...PAIR, planner: PAIR.executor};
+  let override = personal;
+  backend.projectPairFor = cwd => cwd === project ? override : undefined;
+  const r = await backend.connect({cwd:project, permission:'ask', trustProject:false, orchestrator:PAIR});
+  expect(r.orchestratorPair).toEqual(personal);
+  await backend.prompt(r.key,'first','followUp');
+  await waitSettled(r.key,0);
+  override = {...personal, planner:{provider:'unavailable',modelId:'missing'}};
+  await expect(backend.prompt(r.key,'second','followUp')).rejects.toThrow();
+  expect(requests.map(x=>x.model)).toEqual(['model-b']);
+});
 
 it.skipIf(!real)('restores the selected first-prompt model after a failed switch', async () => {
   const { backend, project, requests, waitSettled } = await harness(() => ({ deltas: [text('ok')], finish: 'stop' }));

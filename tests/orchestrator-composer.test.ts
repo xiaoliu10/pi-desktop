@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { LocalPiApi } from '../src/shared/pi';
-import { usePiStore } from '../src/renderer/pi/adapter';
+import { usePiStore, preferredOrchestratorPair } from '../src/renderer/pi/adapter';
 
 const pair = {
   planner: { provider: 'one', modelId: 'same', thinkingLevel: 'low' },
@@ -18,6 +21,7 @@ const api = {
 const st = usePiStore.getState;
 const update = (patch: Record<string, unknown>) => usePiStore.setState(patch as never);
 
+
 describe('Orchestrator composer mode', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -25,6 +29,14 @@ describe('Orchestrator composer mode', () => {
     update({ desktopPreferences: preferences, draftCwd: '/a', selectedKey: null, runs: [], draftModels: {},
       connecting: false, changingAccessMode: false, sends: [], draftText: '', contextItems: [],
       env: { supported: true }, view: 'home', draftAccessMode: undefined, previousExecutionMode: undefined });
+  });
+
+  it('resolves a project pair once the IPC boundary hands it the canonical project path', () => {
+    const real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'symlink-real-')));
+    // 渲染层不做文件系统解析：pickDirectory/projectSave 在主进程已把别名归一成 canonical。
+    const prefs = { orchestratorProjectPairs: { [real]: pair } };
+    expect(preferredOrchestratorPair(prefs, real)).toEqual(pair);
+    expect(preferredOrchestratorPair(prefs, undefined)).toBeUndefined();
   });
 
   it('connects a remembered draft with the exact pair and preserves explicit plan approval', async () => {
@@ -35,6 +47,17 @@ describe('Orchestrator composer mode', () => {
     expect(api.connect).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/a', permission: 'plan', executionMode: 'ask', orchestrator: pair }));
     expect(api.model).not.toHaveBeenCalled();
     expect(api.thinking).not.toHaveBeenCalled();
+  });
+
+  it('uses the personal pair for both a new project conversation and an existing session', async () => {
+    const personal = { ...pair, planner: { provider: 'personal', modelId: 'planner' }, executor: { provider: 'personal', modelId: 'executor' } };
+    update({ desktopPreferences: { ...preferences, orchestratorProjectPairs: { '/a': personal }, orchestratorDraftModes: { 'home:/a': true } } });
+    st().send('first');
+    await vi.waitFor(() => expect(api.prompt).toHaveBeenCalled());
+    expect(api.connect.mock.calls[0][0].orchestrator).toEqual(personal);
+    update({ selectedKey: run.key, runs: [run], draftCwd: '/work' });
+    st().pickModel('orchestrator');
+    await vi.waitFor(() => expect(api.enableOrchestrator).toHaveBeenCalledWith(run.key, run.generation, personal));
   });
 
   it('saves the mode per draft, and ordinary selection disables only its own mode', async () => {

@@ -202,8 +202,11 @@ function registerIpc() {
     return automations!.saveWorkflow({...data.workflow,id:'',scope:'global',cwd:''});
   });
   handle('settingsSnapshot', cwd => settings.snapshot(cwd));
-  handle('saveDesktopSettings', patch => {
+  handle('saveDesktopSettings', async patch => {
     settings.savePreferences(patch);
+    if (patch && typeof patch === 'object' && ('orchestratorProjectPair' in patch || 'orchestratorPair' in patch)) {
+      await host.backend.onOrchestratorPreferencesChanged();
+    }
     // 归档/自动删除相关设置保存后立刻扫描一次，否则最长要等 30 分钟定时器才生效。
     if (patch && typeof patch === 'object' && ('autoArchive' in patch || 'archiveRetentionDays' in patch || 'autoDeleteArchived' in patch || 'autoDeleteArchivedDays' in patch)) setTimeout(archiveCleanupPass, 200);
   });
@@ -574,7 +577,9 @@ function registerIpc() {
   });
   handle('pickDirectory', async () => {
     const result = await dialog.showOpenDialog(mainWindow!, { properties: ['openDirectory'] });
-    return result.canceled ? null : result.filePaths[0] || null;
+    // 归一为真实路径：项目配对按 canonical(cwd) 存储，渲染层拿到别名会查表失败，
+    // 误显示为继承全局配对（符号链接场景）。canonical 在目录不存在时也能安全回退。
+    return result.canceled ? null : canonical(result.filePaths[0] || '') || null;
   });
 }
 

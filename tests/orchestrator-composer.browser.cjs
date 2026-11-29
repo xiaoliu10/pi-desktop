@@ -29,6 +29,7 @@ async (page) => {
       prompt: async () => 'started', model: async (...args) => { window.picked = args; },
       enableOrchestrator: async (key, generation, pair) => {
         window.enabledExisting = [key, generation];
+        window.existingPair = pair;
         const active = {...run, orchestratorPair:pair};
         usePiStore.setState({runs:[active]});
         return active;
@@ -51,6 +52,12 @@ async (page) => {
   await editor.getByRole('button', { name: '保存', exact: true }).click();
   await editor.waitFor({ state: 'hidden' });
   if (!await page.evaluate(() => JSON.stringify(window.lastSaved?.orchestratorPair) === JSON.stringify(window.pair))) throw Error('配置对话框应保存真实配对');
+  await page.getByRole('button', { name: '配置项目配对' }).click();
+  await editor.getByLabel('规划者模型').selectOption({ label: 'local / e' });
+  await editor.getByLabel('执行者模型').selectOption({ label: 'local / e' });
+  await editor.getByRole('button', { name: '保存', exact: true }).click();
+  await editor.waitFor({state:'hidden'});
+  if (!await page.evaluate(() => window.lastSaved?.orchestratorProjectPair?.cwd === '/a' && window.store.getState().desktopPreferences.orchestratorPair.planner.modelId === 'p')) throw Error('项目配置不能覆盖全局');
   await page.locator('.pi-settings__back').click();
   await pill.click();
   await item.click();
@@ -66,7 +73,7 @@ async (page) => {
   await input.press('Enter');
   await page.waitForFunction(() => window.store.getState().selectedKey === 'run');
   if (!await pill.isDisabled() || !(await pill.innerText()).includes('Orchestrator')) throw Error('运行中的配对会话模式应为只读');
-  if (!await page.evaluate(() => JSON.stringify(window.connected?.orchestrator) === JSON.stringify(window.pair))) throw Error('connect 缺少所选配对');
+  if (!await page.evaluate(() => JSON.stringify(window.connected?.orchestrator) === JSON.stringify(window.store.getState().desktopPreferences.orchestratorProjectPairs['/a']))) throw Error('connect 缺少所选配对');
   await page.evaluate(() => window.store.setState(st => ({ runs: st.runs.map(run => ({ ...run, status: 'idle' })) })));
   await pill.click();
   await page.getByRole('menuitemradio', { name: /Plain/ }).click();
@@ -77,6 +84,7 @@ async (page) => {
   await item.click({timeout:3000});
   await page.waitForFunction(() => window.enabledExisting?.join('/') === 'run/g');
   if (!(await pill.innerText()).includes('Orchestrator') || await input.inputValue() !== '保留草稿') throw Error('老会话切换后应保留草稿并显示 Orchestrator');
+  if (!await page.evaluate(() => window.existingPair?.planner.modelId === 'e')) throw Error('已有会话没有使用项目配对');
   if (errors.length) throw Error(errors.join('\n'));
   return 'PASS 未配置引导、按项目选择、输入框发送、配对传输、活动期锁定及空闲退出';
 }
