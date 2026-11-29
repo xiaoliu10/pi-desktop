@@ -370,6 +370,7 @@ function registerIpc() {
     if (!input || typeof input.trustProject !== 'boolean' || !isAccessMode(input.permission)) throw new Error('连接参数无效');
     return host.backend.connectInteractive(input);
   });
+  handle('enableOrchestrator', (key, generation, pair) => host.backend.enableOrchestrator(key, generation, pair));
   handle('approveOrchestratorPlan', (key, task, revision, feedback) => host.backend.approveOrchestratorPlan(key, task, revision, feedback));
   handle('setAccessMode', (key, mode) => host.backend.setAccessMode(key, mode));
   handle('runs', () => host.backend.runs());

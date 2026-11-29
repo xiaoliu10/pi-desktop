@@ -7,10 +7,12 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ### English
 
+- Select Orchestrator in the model menu of an existing idle conversation. Your draft stays in the composer, and the planner and executor use the conversation history starting with your next message.
 - Press Enter on a fully typed `/goal-list` or `/goal-focus` to see the result in the conversation. With several open goals, choose the one to focus.
 
 ### 中文
 
+- 已有会话空闲时也可以在模型菜单选择 Orchestrator。输入框会保留草稿，从下一条消息开始，规划者和执行者会接着原来的对话工作。
 - 输入完整的 `/goal-list` 或 `/goal-focus` 后按回车，即可在当前会话看到结果。有多个待办目标时可以选择要聚焦的目标。
 
 ## [0.1.59] - 2026-11-29

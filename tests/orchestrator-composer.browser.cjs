@@ -27,6 +27,12 @@ async (page) => {
       connect: async input => { window.connected = input; return { ...run, status: 'running', orchestratorPair: input.orchestrator }; },
       history: async () => ({ branch: [], leaves: [] }), recoverSubagents: async () => [], refreshCommands: async () => [],
       prompt: async () => 'started', model: async (...args) => { window.picked = args; },
+      enableOrchestrator: async (key, generation, pair) => {
+        window.enabledExisting = [key, generation];
+        const active = {...run, orchestratorPair:pair};
+        usePiStore.setState({runs:[active]});
+        return active;
+      },
     };
     usePiStore.getState().init();
     usePiStore.setState({ draftCwd: '/a', lang: 'zh' });
@@ -65,6 +71,12 @@ async (page) => {
   await pill.click();
   await page.getByRole('menuitemradio', { name: /Plain/ }).click();
   if (!await page.evaluate(() => JSON.stringify(window.picked) === JSON.stringify(['run', 'local', 'plain']))) throw Error('空闲配对会话应能退出');
+  await page.evaluate(() => window.store.setState(s => ({ runs: s.runs.map(r => ({ ...r, status:'idle', orchestratorPair:undefined, orchestrator:undefined })) })));
+  await input.fill('保留草稿');
+  await pill.click();
+  await item.click({timeout:3000});
+  await page.waitForFunction(() => window.enabledExisting?.join('/') === 'run/g');
+  if (!(await pill.innerText()).includes('Orchestrator') || await input.inputValue() !== '保留草稿') throw Error('老会话切换后应保留草稿并显示 Orchestrator');
   if (errors.length) throw Error(errors.join('\n'));
   return 'PASS 未配置引导、按项目选择、输入框发送、配对传输、活动期锁定及空闲退出';
 }
