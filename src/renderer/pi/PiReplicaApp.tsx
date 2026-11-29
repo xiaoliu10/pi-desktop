@@ -41,7 +41,7 @@ import { toDataUrlForDownload } from '../../shared/image-download';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../replica/Icons';
 import { loadWorkspacePromptHistory, recordWorkspacePrompt, workspacePromptHistory } from '../replica/workspace-prompt-history';
-import { composerModelId, ORCHESTRATOR_MENU_ID, isOrchestratorDraft, orchestratorModelLocked, composerOwnerKeyOf, readComposerLiveDraft, writeComposerDraftText } from './adapter';
+import { canEnterOrchestrator, composerModelId, ORCHESTRATOR_MENU_ID, isOrchestratorDraft, orchestratorModelLocked, composerOwnerKeyOf, readComposerLiveDraft, writeComposerDraftText } from './adapter';
 import { replicaLabels } from '../replica/i18n';
 import { Sidebar } from '../replica/shell/Sidebar';
 import { ResizeHandle, usePanelWidth } from '../replica/shell/ResizeHandle';
@@ -380,11 +380,11 @@ export default function PiReplicaApp() {
     const groups = run ? groupModels(run) : (s.catalog?.providers ?? []).map(p => ({
       provider: p.id, models: p.models.map(m => ({ id: `${p.id}/${m.id}`, name: m.name || m.id })),
     }));
-    if (s.selectedKey !== null && !pairedRun) return groups;
+    if (s.selectedKey !== null && !pairedRun && (s.leaf || s.archivedKeys.includes(s.selectedKey) || !canEnterOrchestrator(run))) return groups;
     const detail = pair ? `${pair.planner.provider}/${pair.planner.modelId} → ${pair.executor.provider}/${pair.executor.modelId}`
       : s.lang === 'zh' ? '配置规划者和执行者…' : 'Configure planner and executor…';
     return [{ provider: s.lang === 'zh' ? '会话模式' : 'Session mode', models: [{ id: ORCHESTRATOR_MENU_ID, name: 'Orchestrator', detail }] }, ...groups];
-  }, [run, s.catalog, s.selectedKey, s.lang, pair, pairedRun]);
+  }, [run, s.catalog, s.selectedKey, s.leaf, s.archivedKeys, s.lang, pair, pairedRun]);
   // 生图：目录里的图像模型（旧运行时目录无 imageModels → 不出生图入口）。
   const imageModels = useMemo(() => (s.catalog?.providers ?? []).flatMap(p => (p.imageModels ?? []).map(m => ({ key: `${p.id}/${m.id}`, provider: p.id, providerName: p.name || p.id, name: m.name || m.id }))), [s.catalog]);
   const composerOwner = composerOwnerKeyOf(s);

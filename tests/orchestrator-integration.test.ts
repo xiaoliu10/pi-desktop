@@ -79,6 +79,27 @@ async function harness(script: Script, holdExecutor?: Promise<void>) {
   return { backend, events, requests, project, owned, settledCount, waitSettled };
 }
 
+it.skipIf(!real)('switches an existing idle session and continues its exact history through planner and executor', async () => {
+  const {backend, project, requests, waitSettled} = await harness((model,start,turn) => model === 'model-a' && start && turn === 1
+    ? {deltas:[planCall('plan-old', 'inspect')],finish:'tool_calls'} : {deltas:[text('ok')],finish:'stop'});
+  const r = await backend.connect({cwd:project, permission:'ask',trustProject:false});
+  await backend.model(r.key, 'orch','model-b');
+  await backend.prompt(r.key,'original-history-marker','followUp');
+  await waitSettled(r.key, 0);
+  await expect(backend.enableOrchestrator(r.key,'stale',PAIR)).rejects.toThrow();
+  await expect(backend.enableOrchestrator(r.key,r.generation,{...PAIR,executor:{provider:'orch',modelId:'missing'}})).rejects.toThrow('不可用');
+  expect(backend.runs()[0].generation).toBe(r.generation);
+  const active = await backend.enableOrchestrator(r.key,r.generation,PAIR);
+  expect(active.key).toBe(r.key);
+  expect(active.file).toBe(r.file);
+  expect(active.accessMode).toBe('ask');
+  expect(requests).toHaveLength(1);
+  await backend.prompt(active.key,'continue existing work','followUp');
+  await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'),{timeout:5000});
+  expect(requests.filter(r=>r.lastRole==='user').map(r=>r.model)).toEqual(['model-b','model-a','model-b','model-a']);
+  expect(requests.every(r=>r.firstUser.includes('original-history-marker'))).toBe(true);
+},15000);
+
 it.skipIf(!real)('unavailable planner leaves an idle session able to select another model', async () => {
   const { backend, requests, project } = await harness(() => ({ deltas: [text('ok')], finish: 'stop' }));
   const run = await backend.connect({ cwd: project, trustProject: false, permission: 'ask',

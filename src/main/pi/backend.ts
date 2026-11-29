@@ -362,7 +362,7 @@ export class PiBackend {
   }
   private builtinsInFlight = false;
 
-  private async launch(input: Running['input']): Promise<PiRun> {
+  private async launch(input: Running['input'], key = fileKey(input.file)): Promise<PiRun> {
     if (!fs.existsSync(this.policyPath)) throw new Error("Desktop 工具权限扩展缺失，无法启动执行会话。");
     // pi 会话退出会写回旧 settings 副本抹掉包注册（/goal 等命令消失的根因）——
     // 每次启动会话前按期望列表补回，保证新会话总是带全 packages。
@@ -370,7 +370,7 @@ export class PiBackend {
     // 内置默认包：首次启动异步安装（不阻塞会话启动）；之后每次 launch 只做幂等检查。
     // 已 seeded 且无冲突时纯本地读 settings，零开销。
     void this.ensureBuiltins();
-    const key = fileKey(input.file), generation = randomUUID();
+    const generation = randomUUID();
     // The policy extension re-reads this file per tool call, so the access
     // mode can change mid-run without restarting the session process.
     const modeFile = path.join(this.ownedRoot, `.mode-${key}`);
@@ -482,7 +482,7 @@ export class PiBackend {
       if (!rpcLogReady) { try { fs.mkdirSync(piLogDir, { recursive: true }); rpcLogReady = true; } catch { return; } }
       fs.appendFile(rpcLogPath, `[${new Date().toISOString()}] ${String(message)}\n`, () => { /* 落盘失败不影响主流程 */ });
     });
-    const view: PiRun = { firstPromptModel: this.firstPromptModels.get(key), sidecarOf: input.sidecarOf, accessMode: input.permission, ...(input.orchestrator ? { orchestratorPair: input.orchestrator } : {}), executionMode: input.permission === 'plan' ? input.executionMode ?? 'ask' : input.permission, key, generation, cwd: input.cwd, file: input.file, status: 'starting', models: [], commands: [], pending: 0 };
+    const view: PiRun = { ...(key !== fileKey(input.file) ? {historyKey:fileKey(input.file)} : {}), firstPromptModel: this.firstPromptModels.get(key), sidecarOf: input.sidecarOf, accessMode: input.permission, ...(input.orchestrator ? { orchestratorPair: input.orchestrator } : {}), executionMode: input.permission === 'plan' ? input.executionMode ?? 'ask' : input.permission, key, generation, cwd: input.cwd, file: input.file, status: 'starting', models: [], commands: [], pending: 0 };
     const run: Running = { activity: 0, eventCount: 0, lastEventAt: Date.now(), promptSequence: 0, retryUncertain: false, stopUnconfirmed: false, retry: undefined!, retryReady: false, deferredQueue: [], stopEpoch: 0, policyReady: false, thirdPartyAsk: thirdPartyAsk.detected, outputPerformance: new OutputPerformanceTracker(generation), client, view, input, dialogs: new Map(), queueImages: [], ...(input.orchestrator ? { orchestrator: { machine: new OrchestratorMachine(input.orchestrator), planToolCalls: 0, userMode: input.permission } } : {}) };
     run.retry = new RetryGroups(state => {
       view.retryGroup = state;
@@ -590,7 +590,8 @@ export class PiBackend {
         const scale = (() => { try { return `${(fs.statSync(run.input.file).size / 1_048_576).toFixed(1)} MB 历史`; } catch { return ''; } })();
         (err as Error).message = `${message}（会话较大时首次加载可能需要数分钟${scale ? `，本次针对 ${scale}` : ''}；可再次点击该会话重试）`;
       }
-      this.close(key); throw err;
+      if (this.active.get(key) === run) this.close(key);
+      throw err;
     }
   }
   /** 周期哨兵：只在有活动 run 时启动一次，进程级共享，无 run 时空转成本可忽略。 */
@@ -1613,6 +1614,40 @@ export class PiBackend {
     else if (previous === 'plan') run.view.executionMode = mode;
     this.emit({ type: 'run', run: { ...run.view } });
     return { ...run.view };
+  }
+  /** Reopen the same transcript to load the handoff extension and its role-specific tool policy. */
+  async enableOrchestrator(key: string, generation: string, pair: OrchestratorPair): Promise<PiRun> {
+    if (!isOrchestratorPair(pair)) throw new Error('Orchestrator 配对无效');
+    const run = this.get(key);
+    const assertIdle = () => {
+      if (this.active.get(key) !== run || generation !== run.view.generation) throw new Error('会话已重新连接，请重试。');
+      this.assertModelsUnlocked(run);
+      if (!this.modelsSafe(run) || run.view.planReady || run.firstPromptSending || run.view.runningSubagents || run.view.sidecarOf !== undefined)
+        throw new Error('请等会话任务、审批和子代理结束后再切换 Orchestrator。');
+    };
+    assertIdle();
+    if (run.orchestrator) return { ...run.view };
+    for (const model of [pair.planner, pair.executor]) {
+      if (!run.view.models.some(m => m.provider === model.provider && m.id === model.modelId)) throw new Error('配对模型不可用，请重新配置 Orchestrator。');
+    }
+    const sequence = run.promptSequence, epoch = run.stopEpoch;
+    const state = await run.client.request('get_state');
+    assertIdle();
+    if (!state || state.isStreaming || state.isCompacting || state.pendingMessageCount || run.promptSequence !== sequence || run.stopEpoch !== epoch)
+      throw new Error('会话状态已变化，请在空闲时重试。');
+    const original = { ...run.input, executionMode: run.view.executionMode };
+    const firstModel = this.firstPromptModels.get(key);
+    this.close(key);
+    this.firstPromptModels.delete(key);
+    try {
+      return await this.launch({ ...original, orchestrator: pair }, key);
+    } catch (error) {
+      if (!this.active.has(key)) {
+        if (firstModel) this.firstPromptModels.set(key, firstModel);
+        await this.launch(original, key);
+      }
+      throw error;
+    }
   }
   async model(key: string, provider: string, modelId: string, generation?: string) {
     const run = this.get(key); this.assertModelsUnlocked(run);
