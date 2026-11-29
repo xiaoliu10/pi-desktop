@@ -69,6 +69,7 @@ export function executionTurns(messages: ChatMessage[], limit?: number): ChatTur
   const groups: { id: string; role: 'user' | 'assistant'; boundary: string; startedAt?: number; members: ChatMessage[] }[] = [];
   let current: (typeof groups)[number] | undefined;
   for (const message of messages) {
+    if (message.orchestrator) continue;
     if (message.role === 'user') {
       current = { id: message.id, role: 'user', boundary: message.id, startedAt: message.timestamp, members: [message] };
       groups.push(current);

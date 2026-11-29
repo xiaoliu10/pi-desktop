@@ -41,7 +41,7 @@ import { toDataUrlForDownload } from '../../shared/image-download';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../replica/Icons';
 import { loadWorkspacePromptHistory, recordWorkspacePrompt, workspacePromptHistory } from '../replica/workspace-prompt-history';
-import { composerModelId, composerOwnerKeyOf, readComposerLiveDraft, writeComposerDraftText } from './adapter';
+import { composerModelId, ORCHESTRATOR_MENU_ID, isOrchestratorDraft, orchestratorModelLocked, composerOwnerKeyOf, readComposerLiveDraft, writeComposerDraftText } from './adapter';
 import { replicaLabels } from '../replica/i18n';
 import { Sidebar } from '../replica/shell/Sidebar';
 import { ResizeHandle, usePanelWidth } from '../replica/shell/ResizeHandle';
@@ -373,10 +373,26 @@ export default function PiReplicaApp() {
   // 未走计划模式的会话：任务清单合成为可审阅的计划文档，避免面板空态。
   const synthesizedPlan=useMemo(()=>!planDoc&&planChecklist.length?planDocumentFromChecklist(planChecklist,s.lang):null,[planDoc,planChecklist,s.lang]);
   const effectivePlanDoc=planDoc??synthesizedPlan;
-  const modelGroups = useMemo(() => run ? groupModels(run) : (s.catalog?.providers ?? []).map(p=>({provider:p.id,models:p.models.map(m=>({id:`${p.id}/${m.id}`,name:m.name || m.id}))})), [run,s.catalog]);
+  const pairedRun = Boolean(run?.orchestratorPair || run?.orchestrator);
+  const orchestratorSelected = pairedRun || isOrchestratorDraft(s);
+  const pair = run?.orchestratorPair ?? s.desktopPreferences?.orchestratorPair;
+  const modelGroups = useMemo(() => {
+    const groups = run ? groupModels(run) : (s.catalog?.providers ?? []).map(p => ({
+      provider: p.id, models: p.models.map(m => ({ id: `${p.id}/${m.id}`, name: m.name || m.id })),
+    }));
+    if (s.selectedKey !== null && !pairedRun) return groups;
+    const detail = pair ? `${pair.planner.provider}/${pair.planner.modelId} → ${pair.executor.provider}/${pair.executor.modelId}`
+      : s.lang === 'zh' ? '配置规划者和执行者…' : 'Configure planner and executor…';
+    return [{ provider: s.lang === 'zh' ? '会话模式' : 'Session mode', models: [{ id: ORCHESTRATOR_MENU_ID, name: 'Orchestrator', detail }] }, ...groups];
+  }, [run, s.catalog, s.selectedKey, s.lang, pair, pairedRun]);
   // 生图：目录里的图像模型（旧运行时目录无 imageModels → 不出生图入口）。
   const imageModels = useMemo(() => (s.catalog?.providers ?? []).flatMap(p => (p.imageModels ?? []).map(m => ({ key: `${p.id}/${m.id}`, provider: p.id, providerName: p.name || p.id, name: m.name || m.id }))), [s.catalog]);
-  const [imageTarget, setImageTarget] = useState<string | null>(null);
+  const composerOwner = composerOwnerKeyOf(s);
+  const [imageSelection, setImageSelection] = useState<{ owner: string | null; key: string } | null>(null);
+  const imageTarget = imageSelection?.owner === composerOwner ? imageSelection.key : null;
+  const setImageTarget = useCallback((key: string | null) => {
+    setImageSelection(key ? { owner: composerOwner, key } : null);
+  }, [composerOwner]);
   const [imageCards, setImageCards] = useState<import('../replica/contracts').ImageGenCardData[]>([]);
   const onImageGenerate = useCallback(async (prompt: string) => {
     const target = imageModels.find(m => m.key === imageTarget);
@@ -636,7 +652,7 @@ export default function PiReplicaApp() {
     usePiStore.setState({ draftText: text, contextItems: items.map((item, i) => ({ ...item, id: `hist-${Date.now()}-${i}` })) });
     return { text };
   }, []);
-  const pickModelStable = useCallback((id: string) => { setImageTarget(null); s.pickModel(id); }, [s.pickModel]);
+  const pickModelStable = useCallback((id: string) => { setImageTarget(null); s.pickModel(id); }, [s.pickModel, setImageTarget]);
   const composer = (
     <>
       <Composer
@@ -648,8 +664,8 @@ export default function PiReplicaApp() {
       hasAttachments={s.contextItems.length > 0}
       onPaste={pasteAttachments}
       sessionActive={Boolean(s.selectedKey)}
-      modelId={run?.model ? `${run.model.provider}/${run.model.id}` : draftModelId}
-      modelBadge={draftModelBadge}
+      modelId={orchestratorSelected ? ORCHESTRATOR_MENU_ID : run?.model ? `${run.model.provider}/${run.model.id}` : draftModelId}
+      modelBadge={orchestratorSelected ? undefined : draftModelBadge}
       modelGroups={modelGroups}
       reasoning="off"
       agentMode="agent"
@@ -668,12 +684,12 @@ export default function PiReplicaApp() {
       onQueueRemove={onQueueRemove}
       demo={false}
       labels={composerLabels}
-      modelDisabled={s.connecting}
+      modelDisabled={s.connecting || orchestratorModelLocked(run)}
       pendingModelId={run?.pendingModel ? `${run.pendingModel.provider}/${run.pendingModel.id}` : undefined}
       headerSlot={<ProjectHeader cwd={composerCwd} locked={!!s.selectedKey || s.connecting} onChoose={s.chooseWorkspace} projects={sidebar.projects.map(p=>({path:p.path,name:p.name}))} onSelect={path=>usePiStore.setState({draftCwd:path})} />}
       addSlot={<ComposerAdd cwd={composerCwd} disabled={s.connecting} onAdd={s.addContext} />}
       contextSlot={<>{run?.modelRefresh?.message && <div className="pi-attachment-loading" role="status">{run.modelRefresh.message}</div>}<ContextChips items={s.contextItems} remove={s.removeContext} />{attachmentLoading && <div className="pi-attachment-loading" role="status">正在读取附件…</div>}</>}
-      reasoningSlot={<ThinkingMenu value={run?.thinkingLevel ?? s.desktopPreferences?.defaultThinkingLevel ?? 'off'} levels={run ? (run.thinkingLevels ?? []) : draftModel?.reasoning ? availableLevelsOf(JSON.stringify(draftModel.thinkingLevelMap ?? {})) : []} disabled={s.connecting} pending={run?.pendingThinking} onChange={s.pickThinking} />}
+      reasoningSlot={!orchestratorSelected && <ThinkingMenu value={run?.thinkingLevel ?? s.desktopPreferences?.defaultThinkingLevel ?? 'off'} levels={run ? (run.thinkingLevels ?? []) : draftModel?.reasoning ? availableLevelsOf(JSON.stringify(draftModel.thinkingLevelMap ?? {})) : []} disabled={s.connecting} pending={run?.pendingThinking} onChange={s.pickThinking} />}
       voiceSlot={appendTranscript =>
         <VoiceInputButton
           key={`${s.selectedKey ?? 'draft'}:${composerCwd ?? ''}`}
@@ -891,6 +907,12 @@ export default function PiReplicaApp() {
           providerForm={providerForm}
           defaultProvider={s.catalog?.defaultProvider}
           defaultModel={s.catalog?.defaultModel}
+          orchestratorPair={s.desktopPreferences?.orchestratorPair}
+          onSaveOrchestratorPair={async pair => {
+            await window.localPi.saveDesktopSettings({ orchestratorPair: pair });
+            usePiStore.setState(state => state.desktopPreferences
+              ? { desktopPreferences: { ...state.desktopPreferences, orchestratorPair: pair ?? undefined } } : {});
+          }}
           defaultModelSaving={defaultModelSaving}
           defaultModelLabel={
             s.catalog?.defaultModel && s.catalog.defaultProvider
@@ -1109,6 +1131,7 @@ export default function PiReplicaApp() {
                     sendingAt={launchPrompt ? s.automationLaunch!.startedAt : s.sentAt?.key === s.selectedKey ? s.sentAt.at : undefined}
                     retrying={s.selectedKey ? s.retrying?.[s.selectedKey] ?? undefined : undefined}
                     retryGroup={run?.retryGroup}
+                    orchestrator={run?.orchestrator}
                     onStop={s.stop}
                     stopping={run?.status === 'stopping'}
                     queue={viewQueue}
@@ -1151,7 +1174,7 @@ export default function PiReplicaApp() {
               {subagentPanel && s.view==='chat' && <ResizeHandle side="right" width={subagentWidth} min={300} max={720} onChange={setSubagentWidth} onReset={resetSubagentWidth} label="子代理面板宽度" />}
               {subagentPanel && s.view==='chat' && <SubagentPanel key={`${s.selectedKey}:${subagentPanel.callId||''}`} children={subagents} initialCall={subagentPanel.callId} parentRunning={parentRunning} onClose={()=>setSubagentPanel(null)} onStop={s.stop}/>}
               {s.view==='chat' && planOpen && <ResizeHandle side="right" width={planWidth} min={320} max={720} onChange={setPlanWidth} onReset={resetPlanWidth} label="计划面板宽度" />}
-              {s.view==='chat' && planOpen && <PlanViewer key={s.selectedKey||'draft'} doc={effectivePlanDoc} synthesized={!planDoc&&!!synthesizedPlan} checklist={planChecklist} lang={s.lang} running={Boolean(run&&['running','stopping'].includes(run.status))} planMode={run?.accessMode==='plan'} focusIndex={planFocus ?? undefined} onClose={()=>{setPlanOpen(false);setPlanFocus(null);}} onExecute={s.executePlan}/>}
+              {s.view==='chat' && planOpen && <PlanViewer key={s.selectedKey||'draft'} doc={effectivePlanDoc} synthesized={!planDoc&&!!synthesizedPlan} checklist={planChecklist} lang={s.lang} running={Boolean(run&&['running','stopping'].includes(run.status))} planMode={run?.accessMode==='plan'} focusIndex={planFocus ?? undefined} onClose={()=>{setPlanOpen(false);setPlanFocus(null);}} onExecute={() => s.executePlan()}/>}
               {s.view === 'chat' && !sidecarOpen && !s.workbenchOpen && !subagentPanel && !planOpen && <ConversationStatusPanel key={s.selectedKey || 'draft'} cwd={cwd} messages={messages} running={Boolean(run && ['running','stopping'].includes(run.status))} stats={run?.stats} onReview={()=>{setFilePreview(null);s.selectWorkbenchTab('review');}} onRequest={text=>{const base=readComposerLiveDraft(s.draftText);s.setDraftText(base ? `${base}\n\n${text}` : text);}} onOpenPlan={()=>{setPlanFocus(null);setPlanOpen(true);}} onOpenPlanStep={index=>{setPlanFocus(index);setPlanOpen(true);}} planAvailable={Boolean(planDoc||planChecklist.length)} planTitle={effectivePlanDoc?.title} planFallback={s.history?.plan} subagents={subagents} onOpenSubagent={callId=>setSubagentPanel({callId})} onDismissSubagent={s.dismissSubagent} onDismissFinishedSubagents={s.dismissFinishedSubagents} onOpenTerminal={()=>setTerminalOpen(true)} terminalOpen={terminalOpen} contextUsage={run?.contextUsage} outputPerformance={run?.outputPerformance} />}
               {s.workbenchOpen && (s.view === 'chat' || s.view === 'home') && <ResizeHandle side="right" width={workbenchWidth} min={300} max={workbenchMax} onChange={setWorkbenchWidth} onReset={resetWorkbenchWidth} label="工作面板宽度" />}
               <WorkbenchPanel

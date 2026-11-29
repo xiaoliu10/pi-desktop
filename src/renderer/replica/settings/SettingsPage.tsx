@@ -1,3 +1,5 @@
+import { OrchestratorPairSetting } from './OrchestratorPairSetting';
+import type { OrchestratorPair } from '../../../shared/orchestrator';
 import { ModelMetadataDialog } from './ModelMetadataDialog';
 import type { PiCatalogModel } from '../../../shared/pi';
 /**
@@ -16,7 +18,12 @@ import { Icon } from '../Icons';
 import { filterNavSections, filterRows, isDefaultModel } from './helpers';
 import './settings.css';
 
-export function SettingsPage(props: SettingsProps) {
+interface SettingsPageProps extends SettingsProps {
+  orchestratorPair?: OrchestratorPair;
+  onSaveOrchestratorPair?: (pair: OrchestratorPair | null) => Promise<void>;
+}
+
+export function SettingsPage(props: SettingsPageProps) {
   const nav = filterNavSections(demoNavFromLabels(props), props.query);
   return (
     <div className="pi-settings">
@@ -224,7 +231,7 @@ function GeneralPane(props: SettingsProps) {
   );
 }
 
-function ModelsPane(props: SettingsProps) {
+function ModelsPane(props: SettingsPageProps) {
   const L = props.labels;
   const form = props.providerForm;
   const setForm = props.onSetProviderForm;
@@ -414,6 +421,7 @@ function ModelsPane(props: SettingsProps) {
               <div className="pi-settingrow__desc">{props.defaultModelLabel ?? L.noDefault}</div>
             </div>
           </div>
+          {props.onSaveOrchestratorPair && <OrchestratorPairSetting pair={props.orchestratorPair} providers={props.providers} onSave={props.onSaveOrchestratorPair} />}
         </div>
       </section>
 

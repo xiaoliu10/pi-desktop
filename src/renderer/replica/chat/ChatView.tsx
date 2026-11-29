@@ -1,3 +1,4 @@
+import { OrchestratorTimeline } from './OrchestratorTimeline';
 import { TerminalOutput } from './TerminalOutput';
 import { ChatError } from './ChatError';
 import { RetryStatus } from './RetryStatus';
@@ -1118,6 +1119,7 @@ export const ChatView = memo(function ChatView(props: ChatViewProps) {
           {visibleTurns.map((m) => (
             <TurnArticle key={m.id} m={m} liveTurn={Boolean(props.running || retryUI.recovering) && !props.sendingText && m === turns[turns.length - 1]} retrying={retryUI.visible && retryUI.recovering && m === turns[turns.length - 1]} suppressModelErrors={retryUI.recovering && m === turns[turns.length - 1]} retryingError={retryUI.retry?.error} labels={props.labels} onOpenToolFile={props.onOpenToolFile} onEditUser={props.onEditUserMessage} editCorrection={Boolean(props.running)} onDownloadImage={props.onDownloadImage} />
           ))}
+          <OrchestratorTimeline key={props.conversationKey} messages={props.messages} live={props.orchestrator} zh={props.labels.you === '你'} />
           {props.sending && props.sendingText && (
             <article className="pi-msg pi-msg--user pi-msg--pending">
               <UserMessageParts parts={[{ kind: 'text', id: 'pi-pending-prompt', text: props.sendingText }]} labels={props.labels} onOpenToolFile={props.onOpenToolFile} />

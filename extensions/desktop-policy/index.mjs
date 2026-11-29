@@ -27,7 +27,7 @@ export default function desktopPolicy(pi) {
       modeCache = { mtimeMs: stat.mtimeMs, mode: next };
       if (next !== mode) {
         pi.appendEntry('desktop-policy-audit', { at: Date.now(), mode: next, type: 'mode-change', reason: 'Desktop 运行中切换' });
-        mode = next;
+        syncToolsForMode(next);
       }
       return mode;
     } catch { return modeCache.mode; }
@@ -40,11 +40,31 @@ export default function desktopPolicy(pi) {
   const approvedTargets = new Set();
   const setMode = next => {
     if (modeFile) { try { fs.writeFileSync(modeFile, next); } catch { /* 写失败则仅内存切换 */ } }
-    mode = next;
+    syncToolsForMode(next);
     modeCache = { mtimeMs: -1, mode: next };
   };
+  // 计划模式的只读工具集；进入 plan 时收窄，离开 plan 时按「进入前快照」恢复。
+  // 恢复必须走 pi.setActiveTools：--tools 启动参数与会话 transcript 记录的 loadout 都是
+  // 收窄集，仅改控制文件（setAccessMode）或重启进程都不会带回写工具（切片 0 实测）。
+  const PLAN_READ_ONLY = ['read', 'grep', 'find', 'ls'];
+  let toolsBeforePlan;
+  const narrowToPlan = () => {
+    if (toolsBeforePlan === undefined) toolsBeforePlan = pi.getActiveTools();
+    pi.setActiveTools([...pi.getActiveTools().filter(name => PLAN_READ_ONLY.includes(name) && builtin(name)), 'desktop_update_plan']);
+  };
+  const restoreFromPlan = () => {
+    if (toolsBeforePlan === undefined) return;
+    pi.setActiveTools(toolsBeforePlan);
+    toolsBeforePlan = undefined;
+  };
+  const syncToolsForMode = next => {
+    const wasPlan = mode === 'plan';
+    mode = next;
+    if (next === 'plan') { if (!wasPlan) narrowToPlan(); }
+    else if (wasPlan) { try { restoreFromPlan(); } catch { /* 恢复失败不阻断策略：下次 tool_call 仍按新 mode 判定 */ } }
+  };
   pi.on('session_start', (_event, ctx) => {
-    if (mode === 'plan') pi.setActiveTools([...pi.getActiveTools().filter(name => ['read', 'grep', 'find', 'ls'].includes(name) && builtin(name)), 'desktop_update_plan']);
+    if (mode === 'plan') narrowToPlan();
     audit({ type: 'mode', reason: 'Desktop 启动策略；不继承历史审批' });
     ctx.ui.setStatus('desktop-policy', `工具权限：${labels[mode]}`);
   });

@@ -236,6 +236,40 @@
 
 ---
 
+### R-plan-02　Orchestrator 双模型同会话编排（切片 1：主进程阶段控制）
+
+**需求**：用户为会话选定「规划者 A / 执行者 B」配对后，一次用户发送在同一 pi 会话内自动按阶段交替：规划 A → 执行 B → 复核 A；复核时 A 改写清单视为计划修订，重新派发 B，每条任务默认最多 2 次返工。纯问答（A 本回合未写清单）只走 A，不启动 B。停止立即取消，优先于任何自动续跑。
+
+**验收**：
+- 模型服务侧实际收到的回合序列严格等于阶段序列（A→B→A→B→A），同一 sessionFile 不变。
+- 阶段切换以 `agent_settled` 为界，等上一角色真正结算后才切模型续跑；重复结算幂等，不产生重复交接。
+- 续跑写入 `desktop-orchestrator-continue` 自定义消息，渲染层根据消息类型折叠。用户即使输入相同文字也保留原文。
+- 运行中点停止后零续跑、零新模型请求；两个会话并行时模型请求按会话归属，互不串模型。
+- 阶段 ↔ 权限联动：执行阶段切回用户批准的执行权限，规划/复核阶段回到只读 plan。
+
+**状态**：已接入新会话的模型菜单与设置页。规划者和执行者可分别选择模型及思考等级；草稿选择按项目保存。显式 plan 在每次交付新计划时等待当前任务与版本的批准。
+
+**上游依赖**：pi `set_model` RPC 不持久化为全局默认模型；`desktop_update_plan` 工具名。
+
+**回归触发**：改 `src/main/pi/orchestrator.ts`、`backend.ts` 的 `prompt/advanceOrchestrator/stop`；pi 结算事件语义变化；`tests/orchestrator-*.test.ts`。
+
+---
+
+### R-plan-03　离开计划模式后恢复工具注册表
+
+**需求**：plan 冷启动收窄的工具集，在同一进程切回执行权限后必须恢复；执行者要能写文件，不能靠重启进程。
+
+**验收**：
+- Orchestrator 会话 plan 冷启动不传 `--tools` 硬白名单（pi 的 `--tools` 是进程级 allowlist，被排除的内置工具连注册表都不进）。
+- 策略扩展进入 plan 时 `narrowToPlan` 收窄 active 集；离开 plan（控制文件变更或审批选「完全访问」）时 `restoreFromPlan` 恢复进入前已启用的工具集合。
+- 规划/复核回合广播的工具集不含 write，执行回合含 write，且 write 真实落盘成功（无 "Tool write not found"）。
+
+**状态**：满足（Orchestrator 会话）；非 Orchestrator 的 plan 冷启动仍保留 `--tools` 硬白名单，运行时切 plan 的既有路径不受影响。
+
+**回归触发**：改 `extensions/desktop-policy/index.mjs` 的 `syncToolsForMode`、`backend.ts` launch 参数；pi 工具 allowlist 语义变化。
+
+---
+
 ## 桌面界面域（ui）
 
 ### R-ui-02　Dock 完成角标按待查看的会话计数

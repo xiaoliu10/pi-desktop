@@ -102,6 +102,7 @@ const localPi: LocalPiApi = {
   packageList: () => invoke('packageList'), packageSearch: q => invoke('packageSearch', q),
   packageCovers: names => invoke('packageCovers', names),
   packageInstall: (source, action) => invoke('packageInstall', source, action), packageRegister: spec => invoke('packageRegister', spec),
+  approveOrchestratorPlan: (key, task, revision, feedback) => invoke('approveOrchestratorPlan', key, task, revision, feedback),
   setAccessMode: (key, mode) => invoke('setAccessMode', key, mode),
   model: (key, provider, id, generation) => invoke('model', key, provider, id, generation),
   compact: (key, customInstructions) => invoke('compact', key, customInstructions),

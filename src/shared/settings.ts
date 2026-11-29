@@ -1,5 +1,6 @@
 import type { DesktopProject, ProjectUpdate, WorktreeInput } from './projects';
 import type { AccessMode } from './access-mode';
+import type { OrchestratorPair } from './orchestrator';
 import type { ThinkingLevel } from './composer';
 export type ResourceKind = 'instructions' | 'skills' | 'prompts' | 'extensions' | 'subagents';
 export type ShortcutAction = 'search' | 'newSession' | 'settings' | 'workbench' | 'sidebar' | 'stop';
@@ -31,6 +32,9 @@ export interface DesktopPreferences {
   autoDeleteArchivedDays?: number;
   /** 用户在输入框选择的思考等级，跨会话固化。 */
   defaultThinkingLevel?: ThinkingLevel;
+  orchestratorPair?: OrchestratorPair;
+  /** 新任务输入框按 home:${cwd} 记忆编排模式。 */
+  orchestratorDraftModes?: Record<string, boolean>;
   /** 固定 agent 快捷入口；缺省用 DEFAULT_AGENT_PRESETS。 */
   agentPresets?: AgentPreset[];
   /** 顶栏「打开方式」记住的外部应用 id（externalApps() 白名单之一）。 */
@@ -62,9 +66,13 @@ export interface SettingsSnapshot {
   /** Desktop 每次连接经 -e 装载的内置扩展（存在的文件）。 */
   loadedExtensions: string[];
 }
+export type DesktopSettingsPatch = Partial<Pick<DesktopPreferences, 'behavior' | 'permission' | 'shortcuts' | 'sessionRenames' | 'sessionAccessModes' | 'autoArchive' | 'archiveRetentionDays' | 'autoDeleteArchived' | 'autoDeleteArchivedDays' | 'defaultThinkingLevel' | 'openWithApp' | 'memoryAssist' | 'subagentDismissed' | 'orchestratorDraftModes'>> & {
+  /** null 显式删除配对。 */
+  orchestratorPair?: OrchestratorPair | null;
+};
 export interface SettingsApi {
   settingsSnapshot(cwd?: string): Promise<SettingsSnapshot>;
-  saveDesktopSettings(patch: Partial<Pick<DesktopPreferences, 'behavior' | 'permission' | 'shortcuts' | 'sessionRenames' | 'sessionAccessModes' | 'autoArchive' | 'archiveRetentionDays' | 'autoDeleteArchived' | 'autoDeleteArchivedDays' | 'defaultThinkingLevel' | 'openWithApp' | 'memoryAssist' | 'subagentDismissed'>>): Promise<void>;
+  saveDesktopSettings(patch: DesktopSettingsPatch): Promise<void>;
   saveAiSettings(value: SettingsSnapshot['ai']): Promise<void>;
   /** 开关 Codemode：写 pi settings.json 的 defaultTools（+codemode），新会话生效。 */
   setCodemode(enabled: boolean): Promise<void>;

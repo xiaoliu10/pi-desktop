@@ -1,4 +1,5 @@
 import { contextPrompt, parseContextPrompt, type ContextItem, type ThinkingLevel } from '../../shared/composer';
+import { ORCHESTRATOR_CONTINUE_CUSTOM_TYPE, readOrchestratorContinuation } from '../replica/chat/orchestrator-timeline';
 import { closeTransientPopovers } from '../replica/popovers';
 import { workflowDetails } from '../../shared/subagent-workflow';
 import { projectSubagents, runningSubagents } from './subagents';
@@ -190,6 +191,13 @@ export function historyToMessages(branch: PiEntry[], compactionAfter?: Compactio
   let prevAt: number | undefined;
   branch.forEach((entry, index) => {
     const id = String(entry.id ?? `entry-${index}`);
+    if (entry.type === 'custom_message' && entry.customType === ORCHESTRATOR_CONTINUE_CUSTOM_TYPE) {
+      push(entry, id, () => {
+        const orchestrator = readOrchestratorContinuation(entry.details);
+        return orchestrator && { id, role: 'assistant', parts: [], timestamp: messageTime(entry.timestamp), orchestrator };
+      });
+      return;
+    }
     // Internal continuations are context, not a user prompt or a visible audit notice.
     if (entry.customType === 'desktop-retry-continuation' || (entry.type === 'custom_message' && entry.display === false)) return;
     if (entry.type === 'message' && entry.message) {
@@ -1119,6 +1127,15 @@ function composerKeyOf(state: { selectedKey: string | null; draftCwd?: string })
 export function composerOwnerKeyOf(state: { selectedKey: string | null; draftCwd?: string }): string | null {
   return composerKeyOf(state);
 }
+/** 普通模型的菜单 ID 一律是 provider/model，模式选项不参与 set_model。 */
+export const ORCHESTRATOR_MENU_ID = 'orchestrator';
+export function isOrchestratorDraft(state: Pick<PiReplicaState, 'selectedKey' | 'draftCwd' | 'desktopPreferences'>): boolean {
+  return state.selectedKey === null && state.desktopPreferences?.orchestratorDraftModes?.[composerKeyOf(state) ?? ''] === true;
+}
+export function orchestratorModelLocked(run?: PiRun): boolean {
+  if (!run || !(run.orchestratorPair || run.orchestrator)) return false;
+  return run.status !== 'idle' || Boolean(run.planReady || (run.orchestrator && !['done', 'blocked', 'cancelled'].includes(run.orchestrator.phase)));
+}
 
 /** 输入框模型显示的取值顺序（新任务页）：本次显式草稿 → 项目级 .pi/settings.json 默认 → 全局默认。
  *  pi 内核解析新会话模型时项目级默认优先于全局（SettingsManager merge），显示层必须同序，
@@ -1232,6 +1249,10 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
     }
     const item: NotificationItem = { ...n, id: `nt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, read: false };
     set({ notifications: [item, ...list].slice(0, 20) });
+  };
+  const openOrchestratorSettings = () => {
+    pushNotice(get().lang === 'zh' ? '请先配置 Orchestrator 的规划者和执行者模型。' : 'Configure a planner and executor for Orchestrator first.');
+    get().openSettings('models');
   };
   const attempt = async (fn: () => Promise<unknown>): Promise<unknown> => {
     try {
@@ -2269,6 +2290,13 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
       }
       const existing = currentRun(state);
       const sourceKey = existing ? undefined : state.selectedKey ?? undefined;
+      const orchestratorDraft = isOrchestratorDraft(state);
+      const pair = orchestratorDraft ? state.desktopPreferences?.orchestratorPair : undefined;
+      if (orchestratorDraft && !pair) {
+        get().setDraftText(text);
+        openOrchestratorSettings();
+        return;
+      }
       const behavior = state.behavior;
       // One in-flight idle send per session; running follow-ups retain queue semantics.
       if (state.sends?.some(s => s.key === state.selectedKey && isAwaitingSend(s)) && existing?.status === 'idle') return;
@@ -2314,7 +2342,7 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
             }
             checkNavigation();
             const rememberedMode = state.desktopPreferences?.sessionAccessModes?.[state.selectedKey ?? ''];
-            run = await window.localPi!.connect({ sourceKey, cwd: cwd || undefined, trustProject: false, permission: rememberedMode ?? state.draftAccessMode ?? state.desktopPreferences?.permission ?? 'ask', ...(state.previousExecutionMode ? { executionMode: state.previousExecutionMode } : {}), ...(explicit ? { selectedModel: explicit } : {}) });
+            run = await window.localPi!.connect({ sourceKey, cwd: cwd || undefined, trustProject: false, permission: rememberedMode ?? state.draftAccessMode ?? state.desktopPreferences?.permission ?? 'ask', ...(state.previousExecutionMode ? { executionMode: state.previousExecutionMode } : {}), ...(pair ? { orchestrator: pair } : explicit ? { selectedModel: explicit } : {}) });
             checkNavigation();
             if (get().draftModels?.[draftOwner] !== modelDraft) throw new Error('模型选择已变化，请重新发送。');
             connected = true;
@@ -2322,18 +2350,19 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
             set({ runs: [...get().runs.filter(r => r.key !== run!.key), run], sends: get().sends?.map(s => s.id === send.id ? { ...s, key: run!.key } : s) });
             get().selectSession(run.key);
             navigation = composerNavigation;
-            if (modelDraft) {
+            if (!pair && modelDraft) {
               const drafts = { ...get().draftModels, [run.key]: modelDraft };
               if (draftOwner.startsWith('home:')) delete drafts[draftOwner];
               set({ draftModels: drafts });
             }
           }
+          const roleManaged = pair || run.orchestratorPair || run.orchestrator;
           const firstPrompt = run.firstPromptModel ? await confirmFirstPromptModel(run, explicit, state.lang) : undefined;
           if (connected) {
-            if (explicit && !firstPrompt) await window.localPi!.model(run.key, explicit.provider, explicit.id);
+            if (!roleManaged && explicit && !firstPrompt) await window.localPi!.model(run.key, explicit.provider, explicit.id);
             const thinking = state.draftThinking ?? state.desktopPreferences?.defaultThinkingLevel;
             // pi 会将不支持的等级自动钳制到模型能力（非推理模型为 off），因此始终下发，避免代理模型漏报 max 时固化值失效。
-            if (thinking && thinking !== 'off') await window.localPi!.thinking(run.key, thinking);
+            if (!roleManaged && thinking && thinking !== 'off') await window.localPi!.thinking(run.key, thinking);
           }
           if (connected || firstPrompt) {
             checkNavigation();
@@ -2533,6 +2562,18 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
       const run = currentRun(state);
       const ownerKey = composerKeyOf(state) ?? '';
       if (state.connecting) return;
+      const enable = combinedId === ORCHESTRATOR_MENU_ID;
+      if (orchestratorModelLocked(run) || (enable && state.selectedKey !== null)) return;
+      const prefs = state.desktopPreferences;
+      if (enable && !prefs?.orchestratorPair) { openOrchestratorSettings(); return; }
+      if (state.selectedKey === null && prefs && enable !== isOrchestratorDraft(state)) {
+        const modes = { ...prefs.orchestratorDraftModes };
+        if (enable) modes[ownerKey] = true;
+        else delete modes[ownerKey];
+        set({ desktopPreferences: { ...prefs, orchestratorDraftModes: modes } });
+        void attempt(() => window.localPi.saveDesktopSettings({ orchestratorDraftModes: modes }));
+      }
+      if (enable) return;
       if (!run) { set({ draftModels: { ...state.draftModels, [ownerKey]: combinedId } }); return; }
       // 运行中也允许选择：后端挂起为待生效，在下一次模型调用边界统一切换。
       const slash = combinedId.indexOf('/');
@@ -2650,6 +2691,15 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
       const run = currentRun(state);
       const key = state.selectedKey;
       if (!run || run.accessMode !== 'plan' || run.status !== 'idle') return;
+      if (run.orchestrator || run.orchestratorPair) {
+        if (run.planReady && run.orchestrator && !state.changingAccessMode) {
+          const { taskId, planRevision } = run.orchestrator;
+          set({ changingAccessMode: true });
+          void attempt(() => window.localPi.approveOrchestratorPlan(run.key, taskId, planRevision, feedback))
+            .finally(() => set({ changingAccessMode: false }));
+        }
+        return;
+      }
       void get().setAccessMode(run.executionMode ?? 'ask').then(ok => {
         if (ok && get().selectedKey === key) {
           // 附带反馈时将其作为审批注释发给 agent（ZCode plan_approval_feedback）
