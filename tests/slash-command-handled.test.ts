@@ -80,6 +80,19 @@ describe('slash command disposition=handled settles the optimistic send', () => 
     expect(after.notifications.some(n => n.title.includes('文字已退回输入框'))).toBe(true);
   });
 
+  it.each(['/goal-list', '/goal-focus'])('shows the result from %s without restoring the command', async command => {
+    api.prompt.mockImplementationOnce(async () => {
+      emit({type: 'ui', key: run.key, generation: run.generation, request: {id: 'msg', method: 'notify', message: 'Goal result'}});
+      return 'handled';
+    });
+    usePiStore.getState().send(command);
+    await vi.advanceTimersByTimeAsync(50);
+    const after = usePiStore.getState();
+    expect(after.draftText).toBe('');
+    expect(after.goalCommandResult).toEqual({key: run.key, generation: run.generation, text: 'Goal result'});
+    expect(after.notifications.some(n => n.title.includes('退回输入框'))).toBe(false);
+  });
+
   it('does not treat started as handled (normal run path unchanged)', async () => {
     const prompt = deferred<string | undefined>();
     api.prompt.mockReturnValueOnce(prompt.promise);

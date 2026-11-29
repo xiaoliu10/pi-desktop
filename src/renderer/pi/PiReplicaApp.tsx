@@ -1083,6 +1083,12 @@ export default function PiReplicaApp() {
                 <button aria-label="关闭错误" onClick={s.dismissError}>×</button>
               </div>
             )}
+            {s.view === 'chat' && s.goalCommandResult && s.goalCommandResult.key === s.selectedKey && s.goalCommandResult.generation === run?.generation && (
+              <div className="pi-banner pi-goal-command-result" role="status">
+                <span>{s.goalCommandResult.text}</span>
+                <button aria-label={s.lang === 'zh' ? '关闭目标命令结果' : 'Dismiss goal result'} onClick={() => usePiStore.setState({goalCommandResult: undefined})}>×</button>
+              </div>
+            )}
             {s.notice && (
               <div className="pi-banner" role="status">
                 <span>{s.notice}</span>

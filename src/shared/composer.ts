@@ -1,6 +1,10 @@
 export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ThinkingLevel = typeof THINKING_LEVELS[number];
 export interface PiImage { type: 'image'; data: string; mimeType: string }
+/** These extension commands operate immediately and accept no arguments. */
+export function isGoalSelectionCommand(text: string): boolean {
+  return text === '/goal-list' || text === '/goal-focus';
+}
 export interface AttachmentInput { name: string; bytes: Uint8Array }
 export interface ContextItem { id: string; name: string; path: string; kind: 'file' | 'document' | 'skill' | 'image'; text: string; image?: PiImage }
 /** Full marker contextPrompt appends before the non-image context JSON. */

@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- Press Enter on a fully typed `/goal-list` or `/goal-focus` to see the result in the conversation. With several open goals, choose the one to focus.
+
+### 中文
+
+- 输入完整的 `/goal-list` 或 `/goal-focus` 后按回车，即可在当前会话看到结果。有多个待办目标时可以选择要聚焦的目标。
+
 ## [0.1.59] - 2026-11-29
 
 ### English
