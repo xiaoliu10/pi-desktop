@@ -5,6 +5,8 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ## [Unreleased]
 
+## [0.1.61] - 2026-11-29
+
 ### English
 
 - Configure a separate Orchestrator planner and executor for each project in Settings → Models. A project with its own pair uses it for both new and existing conversations; projects without an override keep using the global pair. Directory symlinks resolve to the same project key.
