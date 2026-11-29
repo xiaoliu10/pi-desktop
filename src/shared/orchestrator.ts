@@ -14,10 +14,12 @@
  * - 执行者完成后规划者只读复核；复核回合再次改写清单 = 计划修订，重新派发执行。
  */
 
+import { THINKING_LEVELS, type ThinkingLevel } from './composer';
+
 export type OrchestratorRole = 'planner' | 'executor';
 
 /** 一对模型的稳定引用；provider/modelId 与 pi models.json 一致。 */
-export interface OrchestratorModelRef { provider: string; modelId: string }
+export interface OrchestratorModelRef { provider: string; modelId: string; thinkingLevel?: ThinkingLevel }
 
 /** 规划者与执行者的配对（用户在设置里选定；Opus/Sonnet 只是示例）。 */
 export interface OrchestratorPair {
@@ -63,9 +65,17 @@ export interface OrchestratorTask {
 
 export const ORCHESTRATOR_DEFAULT_REWORK_LIMIT = 2;
 
+function isOrchestratorModelRef(value: unknown): value is OrchestratorModelRef {
+  if (!value || typeof value !== 'object') return false;
+  const { provider, modelId, thinkingLevel } = value as Record<string, unknown>;
+  return typeof provider === 'string' && provider.trim().length > 0
+    && typeof modelId === 'string' && modelId.trim().length > 0
+    && (thinkingLevel === undefined || THINKING_LEVELS.some(level => level === thinkingLevel));
+}
+
 export function isOrchestratorPair(value: unknown): value is OrchestratorPair {
   if (!value || typeof value !== 'object') return false;
-  const p = value as Record<string, unknown>;
-  const ref = (r: unknown) => !!r && typeof r === 'object' && typeof (r as any).provider === 'string' && typeof (r as any).modelId === 'string';
-  return ref(p.planner) && ref(p.executor);
+  const { planner, executor, reworkLimit } = value as Record<string, unknown>;
+  return isOrchestratorModelRef(planner) && isOrchestratorModelRef(executor)
+    && typeof reworkLimit === 'number' && Number.isSafeInteger(reworkLimit) && reworkLimit >= 0;
 }

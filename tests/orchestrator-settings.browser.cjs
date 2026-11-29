@@ -14,7 +14,7 @@ async (page) => {
     window.writes = [];
     function Fixture() {
       const [pair, setPair] = React.useState();
-      const providers = ['alpha', 'beta'].map(id => ({ id, name: id, enabled: true, source: 'models.json', auth: 'api_key', modelCount: 1,
+      const providers = ['alpha', 'beta'].map(id => ({ id, name: id, enabled: true, source: 'models.json', auth: id === 'alpha' ? 'api_key' : 'none', modelCount: 1,
         models: [{ id: 'shared/id', name: 'Same', reasoning: id === 'alpha' }],
       }));
       return React.createElement(SettingsPage, {
@@ -38,6 +38,7 @@ async (page) => {
   const limit = dialog.getByLabel('返工上限');
   assert(await save.isDisabled() && await limit.inputValue() === '2', '未选模型不能保存，默认上限 2');
   await planner.selectOption({ label: 'alpha / shared/id' });
+  assert(await executor.getByRole('option', { name: 'beta / shared/id' }).count() === 1, '目录中的本地模型可在无 API Key 时选用');
   await executor.selectOption({ label: 'beta / shared/id' });
   await pt.selectOption('high');
   assert(await et.isDisabled(), '非推理模型不提供思考等级');

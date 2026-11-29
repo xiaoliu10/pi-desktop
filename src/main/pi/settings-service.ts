@@ -1,3 +1,4 @@
+import { isOrchestratorPair } from '../../shared/orchestrator';
 import type { ProjectUpdate } from '../../shared/projects';
 import { isAccessMode, type AccessMode } from '../../shared/access-mode';
 import fs from 'node:fs';
@@ -7,11 +8,14 @@ import type { PiHost } from './host';
 import { canonical, fileKey } from './session-index';
 import { repairPackages } from './packages-repair';
 import { recordCodemodeDesired, repairCodemode } from './repair-codemode';
-import { ARCHIVE_RETENTION_DAYS, AUTO_DELETE_ARCHIVED_DAYS, DEFAULT_ARCHIVE_RETENTION_DAYS, DEFAULT_AUTO_DELETE_ARCHIVED_DAYS, DEFAULT_SHORTCUTS, validShortcut, type DesktopPreferences, type EditableResource, type ResourceDocument, type ResourceKind, type SettingsSnapshot, type McpServerRow } from '../../shared/settings';
+import { ARCHIVE_RETENTION_DAYS, AUTO_DELETE_ARCHIVED_DAYS, DEFAULT_ARCHIVE_RETENTION_DAYS, DEFAULT_AUTO_DELETE_ARCHIVED_DAYS, DEFAULT_SHORTCUTS, validShortcut, type DesktopPreferences, type DesktopSettingsPatch, type EditableResource, type ResourceDocument, type ResourceKind, type SettingsSnapshot, type McpServerRow } from '../../shared/settings';
 const hash = (s: string | Buffer) => createHash('sha256').update(s).digest('hex');
 const revision = (p: string) => fs.existsSync(p) ? hash(fs.readFileSync(p)) : 'missing';
 const object = (v: any) => v && typeof v === 'object' && !Array.isArray(v);
 const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+function validDraftMode([owner, enabled]: [string, unknown]): boolean {
+  return owner.startsWith('home:') && typeof enabled === 'boolean';
+}
 function readJson(file: string): any { if (!fs.existsSync(file)) return {}; let value:any;try{value=JSON.parse(fs.readFileSync(file,'utf8'));}catch{throw new Error(`${path.basename(file)} 无法解析 JSON，请修复原配置文件`);}if(!object(value))throw new Error(`${path.basename(file)} 必须是 JSON 对象`);return value; }
 function safePath(file: string) { let p=path.resolve(file);for(;;){if(fs.existsSync(p)&&fs.lstatSync(p).isSymbolicLink())throw new Error('不支持写入符号链接，请直接管理真实文件');const next=path.dirname(p);if(next===p)break;p=next;} }
 function atomic(file: string, text: string, expected?: string) {
@@ -26,9 +30,14 @@ function walk(root:string, depth=0):string[]{if(depth>5)return[];try{return fs.r
 export class SettingsService {
   constructor(private host: PiHost, private dataDir: string, private policyDir: string) {}
   private get preferencesFile(){return path.join(this.dataDir,'desktop-preferences.json');}
-  preferences():DesktopPreferences { const p=readJson(this.preferencesFile);return{behavior:p.behavior==='steer'?'steer':'followUp',permission:isAccessMode(p.permission)?p.permission:'ask',shortcuts:{...DEFAULT_SHORTCUTS,...p.shortcuts},projects:Array.isArray(p.projects)?p.projects:[],hiddenProjects:Array.isArray(p.hiddenProjects)?p.hiddenProjects:[],sessionRenames:p.sessionRenames&&typeof p.sessionRenames==='object'&&!Array.isArray(p.sessionRenames)?Object.fromEntries(Object.entries(p.sessionRenames as Record<string,unknown>).filter(([,v])=>typeof v==='string'&&String(v).trim()).slice(0,500)) as Record<string,string>:{},autoArchive:p.autoArchive===true,archiveRetentionDays:(ARCHIVE_RETENTION_DAYS as readonly number[]).includes(p.archiveRetentionDays)?p.archiveRetentionDays:DEFAULT_ARCHIVE_RETENTION_DAYS,autoDeleteArchived:p.autoDeleteArchived===true,autoDeleteArchivedDays:(AUTO_DELETE_ARCHIVED_DAYS as readonly number[]).includes(p.autoDeleteArchivedDays)?p.autoDeleteArchivedDays:DEFAULT_AUTO_DELETE_ARCHIVED_DAYS,defaultThinkingLevel:THINKING_LEVELS.includes(p.defaultThinkingLevel)?p.defaultThinkingLevel:'off',sessionAccessModes:p.sessionAccessModes&&typeof p.sessionAccessModes==='object'&&!Array.isArray(p.sessionAccessModes)?Object.fromEntries(Object.entries(p.sessionAccessModes as Record<string,unknown>).filter(([,v])=>isAccessMode(v as string)).slice(0,500)) as Record<string,AccessMode>:{},openWithApp:typeof p.openWithApp==='string'&&/^[a-z0-9-]{1,40}$/.test(p.openWithApp)?p.openWithApp:undefined,memoryAssist:p.memoryAssist===true,subagentDismissed:p.subagentDismissed&&typeof p.subagentDismissed==='object'&&!Array.isArray(p.subagentDismissed)?Object.fromEntries(Object.entries(p.subagentDismissed as Record<string,unknown>).filter(([,v])=>Array.isArray(v)).slice(0,500).map(([k,v])=>[k,(v as unknown[]).filter((x):x is string=>typeof x==='string').slice(0,500)])) as Record<string,string[]>:{} }; }
-  savePreferences(patch: Partial<DesktopPreferences>) {
-    if(!object(patch)||Object.keys(patch).some(k=>!['behavior','permission','shortcuts','sessionRenames','sessionAccessModes','autoArchive','archiveRetentionDays','autoDeleteArchived','autoDeleteArchivedDays','defaultThinkingLevel','openWithApp','memoryAssist','subagentDismissed'].includes(k)))throw new Error('不支持的设置项');
+  preferences():DesktopPreferences { const p=readJson(this.preferencesFile);return{
+    ...(isOrchestratorPair(p.orchestratorPair) ? { orchestratorPair: p.orchestratorPair } : {}),
+    ...(object(p.orchestratorDraftModes) ? { orchestratorDraftModes: Object.fromEntries(Object.entries(p.orchestratorDraftModes).filter(validDraftMode)) as Record<string, boolean> } : {}),
+    behavior:p.behavior==='steer'?'steer':'followUp',permission:isAccessMode(p.permission)?p.permission:'ask',shortcuts:{...DEFAULT_SHORTCUTS,...p.shortcuts},projects:Array.isArray(p.projects)?p.projects:[],hiddenProjects:Array.isArray(p.hiddenProjects)?p.hiddenProjects:[],sessionRenames:p.sessionRenames&&typeof p.sessionRenames==='object'&&!Array.isArray(p.sessionRenames)?Object.fromEntries(Object.entries(p.sessionRenames as Record<string,unknown>).filter(([,v])=>typeof v==='string'&&String(v).trim()).slice(0,500)) as Record<string,string>:{},autoArchive:p.autoArchive===true,archiveRetentionDays:(ARCHIVE_RETENTION_DAYS as readonly number[]).includes(p.archiveRetentionDays)?p.archiveRetentionDays:DEFAULT_ARCHIVE_RETENTION_DAYS,autoDeleteArchived:p.autoDeleteArchived===true,autoDeleteArchivedDays:(AUTO_DELETE_ARCHIVED_DAYS as readonly number[]).includes(p.autoDeleteArchivedDays)?p.autoDeleteArchivedDays:DEFAULT_AUTO_DELETE_ARCHIVED_DAYS,defaultThinkingLevel:THINKING_LEVELS.includes(p.defaultThinkingLevel)?p.defaultThinkingLevel:'off',sessionAccessModes:p.sessionAccessModes&&typeof p.sessionAccessModes==='object'&&!Array.isArray(p.sessionAccessModes)?Object.fromEntries(Object.entries(p.sessionAccessModes as Record<string,unknown>).filter(([,v])=>isAccessMode(v as string)).slice(0,500)) as Record<string,AccessMode>:{},openWithApp:typeof p.openWithApp==='string'&&/^[a-z0-9-]{1,40}$/.test(p.openWithApp)?p.openWithApp:undefined,memoryAssist:p.memoryAssist===true,subagentDismissed:p.subagentDismissed&&typeof p.subagentDismissed==='object'&&!Array.isArray(p.subagentDismissed)?Object.fromEntries(Object.entries(p.subagentDismissed as Record<string,unknown>).filter(([,v])=>Array.isArray(v)).slice(0,500).map(([k,v])=>[k,(v as unknown[]).filter((x):x is string=>typeof x==='string').slice(0,500)])) as Record<string,string[]>:{} }; }
+  savePreferences(patch: DesktopSettingsPatch) {
+    if(!object(patch)||Object.keys(patch).some(k=>!['behavior','permission','shortcuts','sessionRenames','sessionAccessModes','autoArchive','archiveRetentionDays','autoDeleteArchived','autoDeleteArchivedDays','defaultThinkingLevel','openWithApp','memoryAssist','subagentDismissed','orchestratorPair','orchestratorDraftModes'].includes(k)))throw new Error('不支持的设置项');
+    if (patch.orchestratorPair != null && !isOrchestratorPair(patch.orchestratorPair)) throw new Error('编排配对无效');
+    if (patch.orchestratorDraftModes !== undefined && (!object(patch.orchestratorDraftModes) || !Object.entries(patch.orchestratorDraftModes).every(validDraftMode))) throw new Error('编排草稿模式无效');
     if(patch.openWithApp!==undefined&&!(typeof patch.openWithApp==='string'&&/^[a-z0-9-]{1,40}$/.test(patch.openWithApp)))throw new Error('无效的外部应用偏好');
     if(patch.memoryAssist!==undefined&&typeof patch.memoryAssist!=='boolean')throw new Error('无效的记忆开关');
     if(patch.subagentDismissed!==undefined){const m=patch.subagentDismissed;if(typeof m!=='object'||!m||Array.isArray(m)||Object.values(m).some(v=>!Array.isArray(v)||v.some(x=>typeof x!=='string')))throw new Error('无效的子代理清理记录');}
@@ -42,7 +51,12 @@ export class SettingsService {
     if(patch.behavior!==undefined&&!['steer','followUp'].includes(patch.behavior))throw new Error('无效输入策略');
     if(patch.permission!==undefined&&!isAccessMode(patch.permission))throw new Error('无效权限');
     if(patch.shortcuts){if(!object(patch.shortcuts)||Object.keys(patch.shortcuts).some(k=>!(k in DEFAULT_SHORTCUTS)))throw new Error('无效快捷键动作');const values=Object.values({...this.preferences().shortcuts,...patch.shortcuts});if(values.some(v=>typeof v!=='string'||!validShortcut(v)))throw new Error('快捷键格式：Mod+Shift+K（Shift、Alt 可选）');if(new Set(values.map(v=>v.toLowerCase())).size!==values.length)throw new Error('快捷键存在冲突');}
-    mergeJson(this.preferencesFile,p=>Object.assign(p,patch));
+    mergeJson(this.preferencesFile, prefs => {
+      const { orchestratorPair, ...other } = patch;
+      Object.assign(prefs, other);
+      if (orchestratorPair === null) delete prefs.orchestratorPair;
+      else if (orchestratorPair !== undefined) prefs.orchestratorPair = orchestratorPair;
+    });
   }
   private cwd(cwd?:string):string|undefined { if(!cwd)return undefined;if(!path.isAbsolute(cwd))throw new Error('项目路径必须是绝对路径');const p=canonical(cwd);const known=[...this.preferences().projects.map(p=>p.path),...this.host.index.scan().map(s=>s.cwd),...this.host.backend.runs().map(r=>r.cwd)];if(!known.some(x=>canonical(x)===p))throw new Error('请先添加项目或选择其会话');return p; }
   private roots(cwd?:string){const project=this.cwd(cwd);return[{root:this.host.environment.agentDir,scope:'user' as const},...(project?[{root:path.join(project,'.pi'),scope:'project' as const}]:[])];}
