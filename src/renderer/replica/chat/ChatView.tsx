@@ -1,3 +1,4 @@
+import { isGoalSelectionCommand } from '../../../shared/composer';
 import { OrchestratorTimeline } from './OrchestratorTimeline';
 import { TerminalOutput } from './TerminalOutput';
 import { ChatError } from './ChatError';
@@ -1465,7 +1466,8 @@ function ComposerImpl(props: ComposerProps) {
         // @file 键盘选中也要带 @：applyMenuSelection 的正则会把触发符一起替换掉，
         // 传裸文件名会丢 @ 前缀（鼠标路径传 `@${f}`，两路必须对称）。
         const choice = popup.kind === 'slash' ? commands[sel].name : `@${fileHits[sel]}`;
-        setText((t) => applyMenuSelection(t, choice));
+        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && text === choice && isGoalSelectionCommand(choice)) submit();
+        else setText((t) => applyMenuSelection(t, choice));
         return;
       }
       if (e.key === 'Escape') {

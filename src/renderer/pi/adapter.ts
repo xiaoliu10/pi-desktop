@@ -1,4 +1,4 @@
-import { contextPrompt, parseContextPrompt, type ContextItem, type ThinkingLevel } from '../../shared/composer';
+import { contextPrompt, isGoalSelectionCommand, parseContextPrompt, type ContextItem, type ThinkingLevel } from '../../shared/composer';
 import { ORCHESTRATOR_CONTINUE_CUSTOM_TYPE, readOrchestratorContinuation } from '../replica/chat/orchestrator-timeline';
 import { closeTransientPopovers } from '../replica/popovers';
 import { workflowDetails } from '../../shared/subagent-workflow';
@@ -992,6 +992,7 @@ export interface PiReplicaState {
   notificationsOpen: boolean;
   notifications: NotificationItem[];
   notice?: string;
+  goalCommandResult?: { key: string; generation: string; text: string };
   error?: string;
   /** 错误归属的会话：横幅只在该会话内展示（无 key = 应用级错误，全局展示）。 */
   errorKey?: string;
@@ -1239,6 +1240,8 @@ function switchComposerOwner(get: () => PiReplicaStore, nextKey: string | null):
 
 export const usePiStore = create<PiReplicaStore>((set, get) => {
   let catalogLoadSeq = 0;
+  // Only promote notifications during an explicit goal command from this connection.
+  const pendingGoalCommands = new Map<string, string>();
   const pushNotice = (text: string) => set({ notice: text });
   const pushNotification = (n: Omit<NotificationItem, 'id' | 'read'>) => {
     // 相同通知（kind+title+body 全同）合并为一条并计数：「pi 正在压缩上下文」/「已插入当前任务」
@@ -2055,7 +2058,13 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
                 ],
               });
             } else if (r.method === 'notify') {
-              if (!state.runs.some(run => run.key === event.key && run.sidecarOf !== undefined)) pushNotification({ kind: 'info', title: clean(r.message) || 'pi 通知', time: '刚刚' });
+              const message = clean(r.message);
+              if (!state.runs.some(run => run.key === event.key && run.sidecarOf !== undefined)) {
+                pushNotification({ kind: 'info', title: message || 'pi 通知', time: '刚刚' });
+                if (message && state.selectedKey === event.key && pendingGoalCommands.has(event.generation)) {
+                  set({ goalCommandResult: {key: event.key, generation: event.generation, text: message} });
+                }
+              }
             } else if (r.method === 'set_editor_text') {
               if (state.selectedKey === event.key) set({ draftText: String(r.text ?? '') });
             } else if (r.method === 'setTitle') {
@@ -2322,6 +2331,7 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
         if (navigation !== composerNavigation) throw new Error('已切换页面，本次发送已取消。');
       };
       let targetKey = state.selectedKey;
+      let goalCommandGeneration: string | undefined;
       let queuedItem: NonNullable<PiRun['queue']>[number] | undefined;
       void (async () => {
         try {
@@ -2384,6 +2394,11 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
           }
           // 记录发送时刻：prompt 应答后到 agent_start 之间的空窗，聊天界面照样立刻转圈计时
           set({ sentAt: { key: run.key, at: send.at } });
+          if (isGoalSelectionCommand(message) && !state.contextItems.length) {
+            goalCommandGeneration = run.generation;
+            pendingGoalCommands.set(run.generation, send.id);
+            if (get().goalCommandResult?.key === run.key) set({goalCommandResult: undefined});
+          }
           const disposition = firstPrompt
             ? await window.localPi!.prompt(run.key, message, behavior, images.length ? images : undefined, firstPrompt)
             : await window.localPi!.prompt(run.key, message, behavior, ...(images.length ? [images] : []));
@@ -2409,7 +2424,7 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
             });
             // 草稿恢复对齐 catch 三重守卫：只还给归属会话、不覆盖用户新输入、附件一并还原。
             // await 期间用户切走时 stash 给原 owner，绝不写当前选中的其它会话。
-            if (startedOwnTurn) return;
+            if (startedOwnTurn || goalCommandGeneration !== undefined) return;
             const restoreOwner = targetKey ?? sentOwner;
             if (restoreOwner !== null && composerKeyOf(current) === restoreOwner && !current.draftText && !current.contextItems.length) {
               set({ draftText: text, contextItems: state.contextItems });
@@ -2461,6 +2476,7 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
           if (!own?.confirmedId && restoreOwner !== null && composerKeyOf(get()) !== restoreOwner
             && !composerDrafts.has(restoreOwner)) stashComposerDraft(restoreOwner, { text, items: state.contextItems });
         } finally {
+          if (goalCommandGeneration !== undefined && pendingGoalCommands.get(goalCommandGeneration) === send.id) pendingGoalCommands.delete(goalCommandGeneration);
           // pendingPrompt 不在这里清：prompt 应答 ≠ 用户消息已上屏。乐观气泡要撑到
           // 历史刷新带回真实用户条目（见 settlePendingPrompt），否则模型思考的几十秒里
           // 对话区只剩小转圈——正是「发出后 GUI 长时间无变化」的体感来源。

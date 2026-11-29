@@ -503,7 +503,8 @@
 
 **验收**：
 - `handled` 应答到达时，若本会话当前回合归属就是这次发送（`agent_start` 先于 `handled` 到达），输入框与 store 草稿保持为空，不提示「文字已退回输入框」，计时与乐观气泡保留交给真实回合收口。
-- 命令未启动回合时既有行为不变：撤乐观气泡与计时，原文与附件退回归属会话的输入框并提示。
+- `/goal-list` 与 `/goal-focus` 在完整命令被高亮时按一次 Enter 即执行。当前会话展示插件返回的列表、空目标提示或聚焦结果；多个目标可选择。无附件的命令成功执行后清空输入框。浏览器回归见 `tests/goal-command-feedback.browser.cjs`。
+- 其余未启动回合的命令沿用草稿恢复规则：撤乐观气泡与计时，原文与附件退回归属会话的输入框并提示。
 - 回归：`tests/slash-command-handled.test.ts`（store 层两种来源）、`tests/goal-draft-cleared.browser.cjs`（真实 Composer：`/goal` 发送后输入框为空，`/plan` 仍退回文字）。
 
 **状态**：已修复，单测与真实浏览器红→绿，待发版验收。

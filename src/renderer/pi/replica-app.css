@@ -46,6 +46,13 @@
   overflow-wrap: anywhere;
   color: color-mix(in srgb, var(--pi-red) 75%, var(--pi-text));
 }
+.pireplica .pi-goal-command-result > span {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 25vh;
+  overflow-y: auto;
+  user-select: text;
+}
 .pireplica .pi-banner--error svg { flex-shrink: 0; color: color-mix(in srgb, var(--pi-red) 70%, transparent); }
 
 .pireplica .pi-banner button {
