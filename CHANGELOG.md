@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- Select Orchestrator in the model menu of an existing idle conversation. Your draft stays in the composer, and the planner and executor use the conversation history starting with your next message.
+
+### 中文
+
+- 已有会话空闲时也可以在模型菜单选择 Orchestrator。输入框会保留草稿，从下一条消息开始，规划者和执行者会接着原来的对话工作。
+
 ## [0.1.59] - 2026-11-29
 
 ### English

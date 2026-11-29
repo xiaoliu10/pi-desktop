@@ -10,6 +10,7 @@ const preferences = { behavior: 'followUp', permission: 'ask', shortcuts: {}, pr
 const run = { key: 'session', cwd: '/a', generation: 'g', file: '/f', status: 'idle', models: [], commands: [], pending: 0 };
 const api = {
   saveDesktopSettings: vi.fn(async () => {}), connect: vi.fn(async (_input: Parameters<LocalPiApi['connect']>[0]) => run),
+  enableOrchestrator: vi.fn(async () => ({ ...run, orchestratorPair: pair })),
   model: vi.fn(async () => {}), thinking: vi.fn(async () => {}), prompt: vi.fn(async () => 'started'),
   history: vi.fn(async () => ({ branch: [], leaves: [] })), recoverSubagents: vi.fn(async () => []),
   approveOrchestratorPlan: vi.fn(async () => {}), setAccessMode: vi.fn(async () => run),
@@ -60,12 +61,38 @@ describe('Orchestrator composer mode', () => {
 
   it('resuming an ordinary session never inherits its workspace draft mode', async () => {
     update({ selectedKey: 'history', desktopPreferences: { ...preferences, orchestratorDraftModes: { 'home:/a': true } } });
-    st().pickModel('orchestrator');
     st().send('resume');
     await vi.waitFor(() => expect(api.prompt).toHaveBeenCalledTimes(1));
     expect(api.connect).toHaveBeenCalledWith(expect.objectContaining({ sourceKey: 'history' }));
     expect(api.connect.mock.calls[0][0]).not.toHaveProperty('orchestrator');
     expect(api.model).not.toHaveBeenCalled();
+  });
+
+  it('enables a paired model on the selected idle session without sending or changing project preferences', async () => {
+    update({selectedKey:run.key, runs:[run], draftText:'keep this'});
+    st().pickModel('orchestrator');
+    await vi.waitFor(() => expect(api.enableOrchestrator).toHaveBeenCalledWith(run.key, run.generation, pair));
+    expect(api.prompt).not.toHaveBeenCalled();
+    expect(api.saveDesktopSettings).not.toHaveBeenCalled();
+    expect(st().draftText).toBe('keep this');
+  });
+
+  it('reconnects a selected history before enabling its pair', async () => {
+    update({view:'chat', selectedKey:'history', runs:[], draftText:'draft'});
+    st().pickModel('orchestrator');
+    await vi.waitFor(() => expect(api.enableOrchestrator).toHaveBeenCalledWith(run.key, run.generation, pair));
+    expect(st().selectedKey).toBe(run.key);
+    expect(st().draftText).toBe('draft');
+    expect(api.connect).toHaveBeenCalledWith({sourceKey:'history',trustProject:false,permission:'ask'});
+    expect(api.prompt).not.toHaveBeenCalled();
+    expect(api.saveDesktopSettings).not.toHaveBeenCalled();
+  });
+
+  it.each([{status:'running'}, {planReady:true}, {pending:1}])('keeps an occupied ordinary session on its model', busy => {
+    update({selectedKey:run.key, runs:[{...run,...busy}]});
+    st().pickModel('orchestrator');
+    expect(api.enableOrchestrator).not.toHaveBeenCalled();
+    expect(api.connect).not.toHaveBeenCalled();
   });
 
   it.each(['done', 'blocked', 'cancelled'])('can leave an idle paired session after %s', phase => {

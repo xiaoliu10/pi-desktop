@@ -1132,6 +1132,9 @@ export const ORCHESTRATOR_MENU_ID = 'orchestrator';
 export function isOrchestratorDraft(state: Pick<PiReplicaState, 'selectedKey' | 'draftCwd' | 'desktopPreferences'>): boolean {
   return state.selectedKey === null && state.desktopPreferences?.orchestratorDraftModes?.[composerKeyOf(state) ?? ''] === true;
 }
+export function canEnterOrchestrator(run?: PiRun): boolean {
+  return !run || (run.status === 'idle' && !run.pending && !run.planReady && !run.compacting && !run.runningSubagents && run.sidecarOf === undefined);
+}
 export function orchestratorModelLocked(run?: PiRun): boolean {
   if (!run || !(run.orchestratorPair || run.orchestrator)) return false;
   return run.status !== 'idle' || Boolean(run.planReady || (run.orchestrator && !['done', 'blocked', 'cancelled'].includes(run.orchestrator.phase)));
@@ -2563,9 +2566,24 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
       const ownerKey = composerKeyOf(state) ?? '';
       if (state.connecting) return;
       const enable = combinedId === ORCHESTRATOR_MENU_ID;
-      if (orchestratorModelLocked(run) || (enable && state.selectedKey !== null)) return;
+      if (orchestratorModelLocked(run)) return;
       const prefs = state.desktopPreferences;
       if (enable && !prefs?.orchestratorPair) { openOrchestratorSettings(); return; }
+      if (enable && state.selectedKey !== null && prefs?.orchestratorPair) {
+        const selected = state.selectedKey, pair = prefs.orchestratorPair;
+        if (run?.orchestratorPair || state.archivedKeys.includes(selected) || state.leaf || !canEnterOrchestrator(run)) return;
+        set({ connecting: true });
+        void attempt(async () => {
+          await prewarmInFlight.get(selected);
+          if (get().selectedKey !== selected) return;
+          const current = currentRun(get()) ?? await window.localPi.connect({ sourceKey: selected, trustProject: false,
+            permission: prefs.sessionAccessModes?.[selected] ?? prefs.permission ?? 'ask' });
+          if (get().selectedKey !== selected) return;
+          const updated = await window.localPi.enableOrchestrator(current.key, current.generation, pair);
+          if (updated.key !== selected && adoptHistoryTarget(selected, updated.key)) void refreshHistory();
+        }).finally(() => set({ connecting: false }));
+        return;
+      }
       if (state.selectedKey === null && prefs && enable !== isOrchestratorDraft(state)) {
         const modes = { ...prefs.orchestratorDraftModes };
         if (enable) modes[ownerKey] = true;

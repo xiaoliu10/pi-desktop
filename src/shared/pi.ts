@@ -174,6 +174,7 @@ export interface LocalPiApi extends importSettingsApi {
   sessionOutline(key: string): Promise<PiOutline>;
   resources(cwd?: string): Promise<PiResource[]>;
   connect(input: { selectedModel?: ModelIdentity; sourceKey?: string; cwd?: string; trustProject: boolean; permission: AccessMode; executionMode?: Exclude<AccessMode, 'plan'>; orchestrator?: OrchestratorPair }): Promise<PiRun>;
+  enableOrchestrator(key: string, generation: string, pair: OrchestratorPair): Promise<PiRun>;
   approveOrchestratorPlan(key: string, taskId: string, planRevision: number, feedback?: string): Promise<void>;
   sidecarEnsure(mainKey: string): Promise<{ key: string; run: PiRun }>;
   sidecarBinding(mainKey: string): Promise<string | undefined>;
