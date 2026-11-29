@@ -1,4 +1,5 @@
 import { contextPrompt, parseContextPrompt, type ContextItem, type ThinkingLevel } from '../../shared/composer';
+import { ORCHESTRATOR_CONTINUE_CUSTOM_TYPE, readOrchestratorContinuation } from '../replica/chat/orchestrator-timeline';
 import { closeTransientPopovers } from '../replica/popovers';
 import { workflowDetails } from '../../shared/subagent-workflow';
 import { projectSubagents, runningSubagents } from './subagents';
@@ -190,6 +191,13 @@ export function historyToMessages(branch: PiEntry[], compactionAfter?: Compactio
   let prevAt: number | undefined;
   branch.forEach((entry, index) => {
     const id = String(entry.id ?? `entry-${index}`);
+    if (entry.type === 'custom_message' && entry.customType === ORCHESTRATOR_CONTINUE_CUSTOM_TYPE) {
+      push(entry, id, () => {
+        const orchestrator = readOrchestratorContinuation(entry.details);
+        return orchestrator && { id, role: 'assistant', parts: [], timestamp: messageTime(entry.timestamp), orchestrator };
+      });
+      return;
+    }
     // Internal continuations are context, not a user prompt or a visible audit notice.
     if (entry.customType === 'desktop-retry-continuation' || (entry.type === 'custom_message' && entry.display === false)) return;
     if (entry.type === 'message' && entry.message) {

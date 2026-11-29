@@ -384,6 +384,8 @@ export type MessagePart =
   | SkillPart;
 
 export interface ChatMessage {
+  /** 已验证来源的内部交接，仅供时间线投影。 */
+  orchestrator?: import('./chat/orchestrator-timeline').OrchestratorContinuation;
   /** Terminal model outcome, distinct from tool results and partial streamed output. */
   modelOutcome?: 'success' | 'error' | 'aborted' | 'streaming';
   timestamp?: number;
@@ -468,6 +470,7 @@ export interface ChatViewProps {
   onDismissSendError?: () => void;
   /** 直连生图结果卡片：追加在时间线末尾（本地产物，不入会话历史）。 */
   imageCards?: ImageGenCardData[];
+  orchestrator?: import('../../shared/orchestrator').OrchestratorTask;
 }
 
 export interface ChatLabels {

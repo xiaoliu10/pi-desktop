@@ -1561,3 +1561,9 @@
 }
 .pi-linkmenu__item:hover { background: var(--pi-hover, rgba(0,0,0,.06)); }
 .pi-linkmenu__item--primary { font-weight: 500; }
+
+.pireplica .pi-orch { color: var(--pi-text-secondary); font-size: 12px; }
+.pireplica .pi-orch details { padding: 8px 12px; border-left: 2px solid var(--pi-border); }
+.pireplica .pi-orch summary { cursor: pointer; color: var(--pi-text); }
+.pireplica .pi-orch time { display: block; margin-top: 6px; }
+.pireplica .pi-orch ol { margin: 6px 0 0; padding-left: 22px; line-height: 1.7; }
