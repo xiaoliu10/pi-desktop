@@ -19,6 +19,24 @@ README 只保留最近版本摘要；本文件为完整记录。
 - Orchestrator 双模型编排（主进程切片）：会话选定规划者/执行者配对后，一次发送在同一 pi 会话内按「规划 A → 执行 B → 复核 A」自动交替；复核时规划者修订清单会重新派发执行者（每条任务默认最多 2 次返工）。纯问答只走规划者；停止立即取消。在「设置 → 模型」选择两个模型与思考等级，然后在新会话的模型菜单选择 Orchestrator。显式计划模式会等待批准每一版计划，可展开交接记录查看执行角色。
 - Orchestrator 会话离开计划模式时在同一进程恢复工具注册表，执行者无需重启会话即可写文件。
 
+## [0.1.58] - 2026-11-29
+
+### English
+
+- New sessions show the configured project model. If the runtime selects a different provider or model, Desktop shows both before sending the first message. Confirming applies the selection to that session. A model chosen on the new-task page applies once.
+- The bundled pi runtime is now 1.7.0, with support for local pi 1.7.x. Third-party extensions that use the removed installation telemetry API need updating.
+- Sending `/goal` keeps the composer clear when the command starts its own turn.
+- macOS updates validate the staged app before replacing the installed copy. If extraction fails, the dialog offers manual download.
+- Added design references for Agent Client Protocol support and public remote access.
+
+### 中文
+
+- 新任务显示项目配置的模型。如果运行时选中的供应商或模型不同，Desktop 会在发送首条消息前列出两者。确认只对当前会话生效。新任务页手选的模型只使用一次。
+- 内置 pi 升至 1.7.0，并支持本机 pi 1.7.x。使用已移除的安装遥测 API 的第三方扩展需要适配。
+- 发送 `/goal` 并启动起草回合后，输入框保持清空。
+- macOS 自动更新先校验暂存的新应用，再替换已安装的副本。解压失败时，弹窗提供手动下载入口。
+- 新增 Agent Client Protocol 支持与公网远控的设计参考。
+
 ## [0.1.57] - 2026-11-27
 
 ### English

@@ -43,7 +43,7 @@ import type {
   SessionNavItem,
 } from '../replica/contracts';
 import { startPhase, endPhase } from '../perf-probe';
-import type { LocalPiApi, PiEntry, PiEvent, PiEnvironment, PiHistory, PiModelCatalog, PiOutlineItem, PiResource, PiReview, PiRun, PiSearchHit, PiSession, PiUiRequest } from '../../shared/pi';
+import type { LocalPiApi, ModelIdentity, PiEntry, PiEvent, PiEnvironment, PiHistory, PiModelCatalog, PiOutlineItem, PiResource, PiReview, PiRun, PiSearchHit, PiSession, PiUiRequest } from '../../shared/pi';
 
 export type Dialog = { key: string; generation: string; request: PiUiRequest };
 export type Behavior = 'steer' | 'followUp';
@@ -937,6 +937,8 @@ export interface PiReplicaState {
    *  与文字草稿的 composerDrafts 同语义；运行中 pickModel 也同步草稿，腾位重连后
    *  沿用用户最近一次选择。 */
   draftModels?: Record<string, string>;
+  /** 项目级 .pi/settings.json 默认模型（cwd → {provider, model}）；新任务页显示用。 */
+  projectDefaultModels?: Record<string, { provider: string; model: string } | undefined>;
   draftThinking?: ThinkingLevel;
   pendingPrompt?: string;
   /** Client identities survive IPC acknowledgement and history replacement. */
@@ -1033,6 +1035,7 @@ export interface PiReplicaActions {
   /** Recall a queued prompt into the composer (text + image attachments) for editing. */
   queueRecall: (index: number) => void;
   pickModel: (combinedId: string) => void;
+  refreshProjectDefault: (cwd: string) => void;
   pickThinking: (level: ThinkingLevel) => void;
   addContext: (items: ContextItem[]) => void;
   removeContext: (id: string) => void;
@@ -1088,6 +1091,7 @@ export type PiReplicaStore = PiReplicaState & PiReplicaActions;
 
 let started = false;
 let loadSeq = 0;
+let composerNavigation = 0;
 let marketSearchTimer: ReturnType<typeof setTimeout> | undefined;
 
 function currentRun(state: PiReplicaState): PiRun | undefined {
@@ -1124,6 +1128,47 @@ export function orchestratorModelLocked(run?: PiRun): boolean {
   if (!run || !(run.orchestratorPair || run.orchestrator)) return false;
   return run.status !== 'idle' || Boolean(run.planReady || (run.orchestrator && !['done', 'blocked', 'cancelled'].includes(run.orchestrator.phase)));
 }
+
+/** 输入框模型显示的取值顺序（新任务页）：本次显式草稿 → 项目级 .pi/settings.json 默认 → 全局默认。
+ *  pi 内核解析新会话模型时项目级默认优先于全局（SettingsManager merge），显示层必须同序，
+ *  否则用户看到的「默认模型」与 pi 实际用的不同，误点即把会话固定到全局供应商。 */
+export function composerModelId(
+  state: { selectedKey: string | null; draftCwd?: string; draftModels?: Record<string, string>; catalog?: { defaultProvider?: string; defaultModel?: string } },
+  projectDefault?: { provider: string; model: string },
+): string {
+  const draft = state.draftModels?.[composerKeyOf(state) ?? ''];
+  if (draft) return draft;
+  if (!state.selectedKey && projectDefault) return `${projectDefault.provider}/${projectDefault.model}`;
+  if (state.catalog?.defaultProvider && state.catalog?.defaultModel) return `${state.catalog.defaultProvider}/${state.catalog.defaultModel}`;
+  return '';
+}
+function modelIdentity(combined: string): ModelIdentity {
+  const slash = combined.indexOf('/');
+  return { provider: combined.slice(0, slash), id: combined.slice(slash + 1) };
+}
+
+function matchesModel(actual: ModelIdentity | undefined, expected: ModelIdentity) {
+  return actual?.provider === expected.provider && actual.id === expected.id;
+}
+
+async function confirmFirstPromptModel(run: PiRun, explicit: ModelIdentity | undefined, lang: string) {
+  const expected = explicit ?? run.firstPromptModel!;
+  if (!matchesModel(run.model, expected) || !matchesModel(run.firstPromptModel, expected)) {
+    const target = `${expected.provider}/${expected.id}`;
+    const actual = run.model ? `${run.model.provider}/${run.model.id}` : (lang === 'zh' ? '未知' : 'unknown');
+    if (!explicit && !window.confirm(lang === 'zh'
+      ? `项目期望模型：${target}\n当前会话模型：${actual}\n\n仅为本会话切换到项目模型并发送？项目资源权限保持不变。`
+      : `Project model: ${target}\nCurrent session model: ${actual}\n\nSwitch this session to the project model and send? Project resource permissions stay unchanged.`)) {
+      throw new Error(lang === 'zh' ? '已取消发送，消息已保留。' : 'Send cancelled. Your draft was kept.');
+    }
+    const switched = await window.localPi!.model(run.key, expected.provider, expected.id, run.generation);
+    if (switched.key !== run.key || switched.generation !== run.generation || switched.pendingModel || !matchesModel(switched.model, expected)) {
+      throw new Error(`pi 未确认模型 ${target}，消息已保留。`);
+    }
+  }
+  return { ...expected, generation: run.generation };
+}
+
 function stashComposerDraft(key: string, draft: ComposerDraft) {
   composerDrafts.delete(key);
   if (draft.text || draft.items.length) composerDrafts.set(key, draft);
@@ -2261,15 +2306,23 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
       // 草稿首发立即切到 chat 视图：connect 空窗（pi 启动加载扩展可达 10s+）里 working bar、
       // 待发气泡、停止按钮都只存在于 ChatView——停在 home 的话用户只看到输入被清空，毫无反馈。
       if (!existing && get().view !== 'chat') set({ view: 'chat' });
+      let navigation = composerNavigation;
+      const checkNavigation = () => {
+        if (navigation !== composerNavigation) throw new Error('已切换页面，本次发送已取消。');
+      };
       let targetKey = state.selectedKey;
       let queuedItem: NonNullable<PiRun['queue']>[number] | undefined;
       void (async () => {
         try {
           let run = existing;
+          const draftOwner = composerKeyOf(state)!;
+          const modelDraft = state.draftModels?.[draftOwner];
+          const explicit = modelDraft ? modelIdentity(modelDraft) : undefined;
+          let connected = false;
           if (!run) {
             // 预热在途：等它完成直接复用现成 run，避免并发 connect 重复拉起 pi 进程。
             const inflight = state.selectedKey ? prewarmInFlight.get(state.selectedKey) : undefined;
-            if (inflight) { await inflight; run = currentRun(get()); }
+            if (inflight) { await inflight; checkNavigation(); run = currentRun(get()); }
           }
           if (!run) {
             if (!get().env?.supported) throw new Error('pi 内核不可用，请在设置中检查 pi 安装路径。');
@@ -2279,23 +2332,35 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
               if (get().selectedKey === state.selectedKey && !get().draftText && !get().contextItems.length) set({ draftText: text, contextItems: state.contextItems });
               return;
             }
+            checkNavigation();
             const rememberedMode = state.desktopPreferences?.sessionAccessModes?.[state.selectedKey ?? ''];
-            run = await window.localPi!.connect({
-              sourceKey, cwd: cwd || undefined, trustProject: false,
-              permission: rememberedMode ?? state.draftAccessMode ?? state.desktopPreferences?.permission ?? 'ask',
-              ...(state.previousExecutionMode ? { executionMode: state.previousExecutionMode } : {}),
-              ...(pair ? { orchestrator: pair } : {}),
-            });
+            run = await window.localPi!.connect({ sourceKey, cwd: cwd || undefined, trustProject: false, permission: rememberedMode ?? state.draftAccessMode ?? state.desktopPreferences?.permission ?? 'ask', ...(state.previousExecutionMode ? { executionMode: state.previousExecutionMode } : {}), ...(pair ? { orchestrator: pair } : explicit ? { selectedModel: explicit } : {}) });
+            checkNavigation();
+            if (get().draftModels?.[draftOwner] !== modelDraft) throw new Error('模型选择已变化，请重新发送。');
+            connected = true;
             targetKey = run.key;
             set({ runs: [...get().runs.filter(r => r.key !== run!.key), run], sends: get().sends?.map(s => s.id === send.id ? { ...s, key: run!.key } : s) });
-            // Do not pull the user back if they navigated elsewhere during startup.
-            if (composerKeyOf(get()) === sentOwner) get().selectSession(run.key);
-            const modelDraft = state.draftModels?.[composerKeyOf(state) ?? ''];
-            const roleManaged = pair || run.orchestratorPair || run.orchestrator;
-            if (!roleManaged && modelDraft) { const slash = modelDraft.indexOf('/'); await window.localPi!.model(run.key, modelDraft.slice(0,slash), modelDraft.slice(slash+1)); }
+            get().selectSession(run.key);
+            navigation = composerNavigation;
+            if (!pair && modelDraft) {
+              const drafts = { ...get().draftModels, [run.key]: modelDraft };
+              if (draftOwner.startsWith('home:')) delete drafts[draftOwner];
+              set({ draftModels: drafts });
+            }
+          }
+          const roleManaged = pair || run.orchestratorPair || run.orchestrator;
+          const firstPrompt = run.firstPromptModel ? await confirmFirstPromptModel(run, explicit, state.lang) : undefined;
+          if (connected) {
+            if (!roleManaged && explicit && !firstPrompt) await window.localPi!.model(run.key, explicit.provider, explicit.id);
             const thinking = state.draftThinking ?? state.desktopPreferences?.defaultThinkingLevel;
             // pi 会将不支持的等级自动钳制到模型能力（非推理模型为 off），因此始终下发，避免代理模型漏报 max 时固化值失效。
             if (!roleManaged && thinking && thinking !== 'off') await window.localPi!.thinking(run.key, thinking);
+          }
+          if (connected || firstPrompt) {
+            checkNavigation();
+            if (currentRun(get())?.generation !== run.generation || (firstPrompt && get().draftModels?.[run.key] !== modelDraft)) {
+              throw new Error('会话或模型选择已变化，请重新发送。');
+            }
           }
           // Show the queued prompt immediately; pi's queue_update event will
           // replace this optimistic entry with the authoritative queue.
@@ -2308,17 +2373,24 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
           }
           // 记录发送时刻：prompt 应答后到 agent_start 之间的空窗，聊天界面照样立刻转圈计时
           set({ sentAt: { key: run.key, at: send.at } });
-          const disposition = await window.localPi!.prompt(run.key, message, behavior, ...(images.length ? [images] : []));
+          const disposition = firstPrompt
+            ? await window.localPi!.prompt(run.key, message, behavior, images.length ? images : undefined, firstPrompt)
+            : await window.localPi!.prompt(run.key, message, behavior, ...(images.length ? [images] : []));
           if (disposition === 'handled') {
             // pi 的扩展命令（如 /plan 无参 toggle）吞掉全部文字且不产生任何 run 事件——
             // 不收场的话乐观气泡 + 计时器会永远挂着（用户看到「只有计时器没有过程」）。
             // 撤队口径与 catch 路径逐字一致（includes 守卫 + queue.length 权威重算）。
+            // 'handled' 有两种来源：① 命令把文字吞掉且不产生回合（/plan 无参 toggle）——必须撤乐观
+            // 气泡、退回文字；② 命令自己 sendUserMessage 启动了回合（pi-goal-x 的 /goal）——agent_start
+            // 已到或紧随其后，原文已作为该回合的种子；再退回就是「发出后输入框还留着原文」（用户实报）。
+            // 判据：本会话当前回合归属就是这次发送（agent_start 在 handled 应答之前到达）。
             const current = get();
+            const startedOwnTurn = activeTurn.get(run.key) === send.id;
             set({
-              sends: current.sends?.filter(s => s.id !== send.id || !!s.confirmedId),
-              ...(current.sentAt?.key === run.key && current.sentAt.at === send.at ? { sentAt: undefined } : {}),
-              ...(current.pendingPromptAt === send.at ? { pendingPrompt: undefined, pendingPromptAt: undefined } : {}),
-              ...(queuedItem ? { runs: current.runs.map(r => {
+              sends: current.sends?.filter(s => s.id !== send.id || !!s.confirmedId || startedOwnTurn),
+              ...(current.sentAt?.key === run.key && current.sentAt.at === send.at && !startedOwnTurn ? { sentAt: undefined } : {}),
+              ...(current.pendingPromptAt === send.at && !startedOwnTurn ? { pendingPrompt: undefined, pendingPromptAt: undefined } : {}),
+              ...(queuedItem && !startedOwnTurn ? { runs: current.runs.map(r => {
                 if (r.key !== run.key || !r.queue?.includes(queuedItem!)) return r;
                 const queue = r.queue.filter(q => q !== queuedItem);
                 return { ...r, queue, pending: queue.length };
@@ -2326,6 +2398,7 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
             });
             // 草稿恢复对齐 catch 三重守卫：只还给归属会话、不覆盖用户新输入、附件一并还原。
             // await 期间用户切走时 stash 给原 owner，绝不写当前选中的其它会话。
+            if (startedOwnTurn) return;
             const restoreOwner = targetKey ?? sentOwner;
             if (restoreOwner !== null && composerKeyOf(current) === restoreOwner && !current.draftText && !current.contextItems.length) {
               set({ draftText: text, contextItems: state.contextItems });
@@ -2362,7 +2435,7 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
             return;
           }
           // Late rejection cannot erase another session's draft or an already confirmed send.
-          set({ error: String((error as Error).message ?? error), errorKey: state.selectedKey ?? undefined, sends: current.sends?.filter(s => s.id !== send.id || !!s.confirmedId),
+          set({ error: String((error as Error).message ?? error), errorKey: targetKey ?? undefined, sends: current.sends?.filter(s => s.id !== send.id || !!s.confirmedId),
             ...(composerKeyOf(current) === (own?.key ?? targetKey ?? sentOwner) && !own?.confirmedId && !current.draftText && !current.contextItems.length ? { draftText: text, contextItems: state.contextItems } : {}),
             ...(current.pendingPromptAt === send.at ? { pendingPrompt: undefined, pendingPromptAt: undefined } : {}),
             ...(!own?.confirmedId && current.sentAt?.key === targetKey && current.sentAt.at === send.at ? { sentAt: undefined } : {}),
@@ -2480,6 +2553,7 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
       const state = get();
       const run = currentRun(state);
       const ownerKey = composerKeyOf(state) ?? '';
+      if (state.connecting) return;
       const enable = combinedId === ORCHESTRATOR_MENU_ID;
       if (orchestratorModelLocked(run) || (enable && state.selectedKey !== null)) return;
       const prefs = state.desktopPreferences;
@@ -2501,6 +2575,19 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
       if (state.draftModels?.[ownerKey] !== combinedId) set({ draftModels: { ...state.draftModels, [ownerKey]: combinedId } });
     },
 
+    refreshProjectDefault: (cwd) => {
+      // 新任务页显示「项目级默认模型」用；幂等（已在表里就不再请求），失败静默（显示层兜底全局默认）。
+      const existing = get().projectDefaultModels;
+      if (existing && cwd in existing) return;
+      // ?. 双保险：旧 mock/浏览器测试夹具可能没实现该 IPC，缺方法静默跳过而不是抛错。
+      const request = window.localPi?.modelProjectDefault?.(cwd);
+      if (!request) return;
+      void request.then(def => {
+        const current = get().projectDefaultModels;
+        if ((current?.[cwd]) === def) return;
+        set({ projectDefaultModels: { ...(current ?? {}), [cwd]: def } });
+      }).catch(() => { set({ projectDefaultModels: { ...(get().projectDefaultModels ?? {}), [cwd]: undefined } }); });
+    },
     addContext: items => set(state => ({contextItems: [...new Map([...state.contextItems,...items].map(item=>[item.id,item])).values()]})),
     removeContext: id => set(state => ({contextItems:state.contextItems.filter(item=>item.id!==id)})),
     pickThinking: level => {
@@ -2883,6 +2970,7 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
  * 因为这里的入口动作本来就全部源自用户操作。
  */
 usePiStore.subscribe((state, prev) => {
+  if (state.view !== prev.view || state.selectedKey !== prev.selectedKey || state.draftCwd !== prev.draftCwd) ++composerNavigation;
   if (navPlayback) return;
   if (state.view === prev.view && state.selectedKey === prev.selectedKey) return;
   const entry: NavEntry = state.view === 'chat' && state.selectedKey ? { view: 'chat', key: state.selectedKey } : { view: state.view };

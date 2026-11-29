@@ -23,6 +23,7 @@ function finishAsk() {
 }
 let promptLog = [];
 let commandFetches = 0;
+let model = { provider: 'global', id: 'fake-model' };
 let policySent = false;
 let streaming = false;
 let thinking = 'medium';
@@ -32,7 +33,7 @@ process.stdin.on('data', chunk => { input += chunk; let i; while ((i = input.ind
 function handle(r) {
  const ok = data => send({type:'response',id:r.id,success:true,data});
  switch(r.type) {
- case 'get_state': if(!policySent){ policySent=true; send({type:'extension_ui_request',id:'policy',method:'setStatus',statusKey:'desktop-policy',statusText:'工具权限：逐次确认'}); } return ok({sessionFile:file,isStreaming:streaming,thinkingLevel:thinking,isCompacting:false,pendingMessageCount:0});
+ case 'get_state': if(!policySent){ policySent=true; send({type:'extension_ui_request',id:'policy',method:'setStatus',statusKey:'desktop-policy',statusText:'工具权限：逐次确认'}); } return ok({model,sessionFile:file,isStreaming:streaming,thinkingLevel:thinking,isCompacting:false,pendingMessageCount:0});
  case 'get_available_models': return ok({models:[{id:'fake-model',provider:'test',name:'Test model',apiKey:'DO NOT EXPOSE'}]});
  case 'get_commands': { // 第 2 次起返回更多命令：验证迟加载自愈（连接后复检 / refreshCommands）。
    commandFetches += 1;
@@ -41,7 +42,7 @@ function handle(r) {
      : [{name:'hello',source:'extension',path:'/tmp/test.mjs'}];
    return ok({commands:list});
  }
- case 'set_model': return ok({});
+ case 'set_model': model = { provider: r.provider, id: r.modelId }; return ok(model);
  case 'set_thinking_level': thinking = r.level ?? thinking; return ok({});
  case 'get_available_thinking_levels': return ok({levels:['off','minimal','low','medium','high','xhigh','max']});
  case 'get_session_stats': return ok({tokens:{input:1000,output:200,cacheRead:1000,cacheWrite:1000,total:3200},cost:0.01,contextUsage:{tokens:1200,contextWindow:200000,percent:1}});

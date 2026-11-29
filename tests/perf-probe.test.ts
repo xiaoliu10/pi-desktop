@@ -30,9 +30,9 @@ describe('perf probe report', () => {
     eventObs.cb({ getEntries: () => [new FakeEntry(1000, 30, 120, { tagName: 'TEXTAREA' }), new FakeEntry(1100, 5, 10, { tagName: 'BUTTON' })] });
     // 长任务归因：history-ipc 阶段内 900ms + 未归因 60ms
     mod.startPhase('history-ipc');
-    longObs.cb({ getEntries: () => [{ startTime: 1000, duration: 900 }] });
+    longObs.cb({ getEntries: () => [{ startTime: performance.now(), duration: 900 }] });
     mod.endPhase('history-ipc');
-    longObs.cb({ getEntries: () => [{ startTime: 1200, duration: 60 }] });
+    longObs.cb({ getEntries: () => [{ startTime: performance.now() + 200, duration: 60 }] });
 
     const text = mod.perfReport();
     expect(text).toContain('输入延迟报告');

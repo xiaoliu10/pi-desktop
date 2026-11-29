@@ -90,3 +90,44 @@ it('submits follow-ups while the current runtime is still running',async()=>{
  await vi.waitFor(()=>expect(api.prompt).toHaveBeenCalledWith(run.key,'next question','followUp'));
  expect(api.connect).not.toHaveBeenCalled();
 });
+
+const projectModel = { provider: 'project', id: 'family/model' };
+const actualModel = { provider: 'global', id: 'family/model', name: 'Same display name' };
+const firstRun = { ...run, model: actualModel, firstPromptModel: projectModel };
+
+it('compares full project and RPC identities on ordinary send, including retry after cancellation', async () => {
+ const confirm = vi.fn().mockReturnValue(false);
+ vi.stubGlobal('window', { localPi: api, confirm });
+ api.connect.mockResolvedValue(firstRun);
+ usePiStore.getState().send('first');
+ await vi.waitFor(() => expect(usePiStore.getState().connecting).toBe(false));
+ expect(confirm.mock.calls[0]?.[0]).toContain('project/family/model');
+ expect(confirm.mock.calls[0]?.[0]).toContain('global/family/model');
+ expect(api.model).not.toHaveBeenCalled();
+ expect(api.prompt).not.toHaveBeenCalled();
+ expect(usePiStore.getState().draftText).toBe('first');
+ confirm.mockReturnValue(true);
+ api.model.mockRejectedValueOnce(new Error('switch failed')).mockResolvedValue({ ...firstRun, model: projectModel });
+ usePiStore.getState().send('retry');
+ await vi.waitFor(() => expect(usePiStore.getState().error).toContain('switch failed'));
+ expect(api.prompt).not.toHaveBeenCalled();
+ usePiStore.getState().send('retry');
+ await vi.waitFor(() => expect(api.prompt).toHaveBeenCalledTimes(1));
+ expect(api.connect).toHaveBeenCalledTimes(1);
+ expect(api.model).toHaveBeenCalledWith(run.key, 'project', 'family/model', run.generation);
+});
+
+it('keeps a delayed first-model switch bound to the original send across navigation and double submit', async () => {
+ vi.stubGlobal('window', { localPi: api, confirm: () => true });
+ api.connect.mockResolvedValue(firstRun);
+ let finish!: (result: unknown) => void;
+ api.model.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+ usePiStore.getState().send('stay here');
+ await vi.waitFor(() => expect(api.model).toHaveBeenCalled());
+ usePiStore.getState().send('duplicate');
+ usePiStore.getState().startNewSession();
+ usePiStore.getState().selectSession(run.key);
+ finish({ ...firstRun, model: projectModel });
+ await vi.waitFor(() => expect(usePiStore.getState().connecting).toBe(false));
+ expect(api.prompt).not.toHaveBeenCalled();
+});

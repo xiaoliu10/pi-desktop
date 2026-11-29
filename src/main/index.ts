@@ -42,7 +42,7 @@ import { ImBot } from './pi/im-bot';
 import { TunnelService } from './pi/tunnel-service';
 import { createBotActions } from './pi/bot/actions';
 import { startUpdateChecker, downloadUpdateZip, type UpdateChecker, type UpdateStatus } from './update-check';
-import { swapAppBundle, cleanupOldBundle } from './update-apply';
+import { swapAppBundle, cleanupOldBundle, cleanupSwapResidue } from './update-apply';
 import type { PiEvent } from '../shared/pi';
 import { ensureGuiPath } from './path-env';
 
@@ -280,12 +280,13 @@ function registerIpc() {
       app.quit();
     } catch (e) {
       try {
-        await dialog.showMessageBox(mainWindow, {
+        const failure = await dialog.showMessageBox(mainWindow, {
           type: 'error',
           message: '更新失败',
           detail: `${String((e as Error).message || e)}\n当前版本不受影响；可稍后重试，或到 release 页手动下载。`,
-          buttons: ['好'], defaultId: 0,
+          buttons: ['好', ...(updateUrl ? ['打开 release 页'] : [])], defaultId: 0, cancelId: 0,
         });
+        if (updateUrl && failure.response === 1) await shell.openExternal(updateUrl);
       } catch { /* 窗口已关 */ }
     } finally {
       updateInFlight = false;
@@ -367,12 +368,12 @@ function registerIpc() {
   handle('resources', cwd => host.resources(cwd));
   handle('connect', input => {
     if (!input || typeof input.trustProject !== 'boolean' || !isAccessMode(input.permission)) throw new Error('连接参数无效');
-    return host.backend.connect(input);
+    return host.backend.connectInteractive(input);
   });
   handle('approveOrchestratorPlan', (key, task, revision, feedback) => host.backend.approveOrchestratorPlan(key, task, revision, feedback));
   handle('setAccessMode', (key, mode) => host.backend.setAccessMode(key, mode));
   handle('runs', () => host.backend.runs());
-  handle('prompt', (key, text, behavior, images) => { if (typeof text !== 'string' || !['steer', 'followUp'].includes(behavior)) throw new Error('输入无效'); return host.backend.prompt(key, text, behavior, images); });
+  handle('prompt', (key, text, behavior, images, firstPrompt) => { if (typeof text !== 'string' || !['steer', 'followUp'].includes(behavior)) throw new Error('输入无效'); return host.backend.prompt(key, text, behavior, images, false, firstPrompt); });
   handle('refreshCommands', key => { if (typeof key !== 'string' || !key) throw new Error('输入无效'); return host.backend.refreshCommands(key); });
   handle('refreshModels', key => { if (typeof key !== 'string' || !key) throw new Error('输入无效'); return host.backend.refreshModels(key); });
   handle('compact', (key, customInstructions) => { if (customInstructions !== undefined && typeof customInstructions !== 'string') throw new Error('输入无效'); return host.backend.compact(key, customInstructions || undefined); });
@@ -395,7 +396,7 @@ function registerIpc() {
   handle('packageRegister', spec => { if (typeof spec !== 'string') throw new Error('包来源无效'); return host.packageRegister(spec); });
   handle('close', key => host.backend.close(key));
   handle('refresh', key => host.backend.refresh(key));
-  handle('model', (key, provider, id) => host.backend.model(key, provider, id));
+  handle('model', (key, provider, id, generation) => host.backend.model(key, provider, id, generation));
   handle('respond', (key, generation, response) => host.backend.respond(key, generation, response));
   handle('forkMessage', (key, entryId) => host.backend.forkTo(key, entryId));
   handle('review', cwd => host.review(cwd));
@@ -445,6 +446,7 @@ function registerIpc() {
   handle('planQuota', provider => host.accounts.quota(String(provider)));
   handle('imageGenerate', (provider, model, prompt) => host.accounts.generate(String(provider), String(model), String(prompt)));
   handle('modelDefaultSave', input => host.modelDefaultSave(input));
+  handle('modelProjectDefault', cwd => host.modelProjectDefault(cwd));
   handle('modelProviderSave', draft => host.modelProviderSave(draft));
   handle('modelProviderAuthSave', input => host.modelProviderAuthSave(input));
   handle('modelProviderRemove', id => host.modelProviderRemove(id));
@@ -868,7 +870,12 @@ void app.whenReady().then(async () => {
   }
   if(!process.env.PI_SMOKE)automations.start();
   // 上次更新中断残留的旧 bundle 兜底清理（正常换包已自删；延迟避让启动 IO）。
-  if (!process.env.PI_SMOKE) setTimeout(() => cleanupOldBundle(path.resolve(app.getPath('exe'), '..', '..', '..')), 10_000).unref();
+  // 同时清掉历史版本留在 bundle 父目录里的 `.pi-update-work-*` 暂存残渣。
+  if (!process.env.PI_SMOKE) setTimeout(() => {
+    const bundlePath = path.resolve(app.getPath('exe'), '..', '..', '..');
+    cleanupOldBundle(bundlePath);
+    cleanupSwapResidue(bundlePath);
+  }, 10_000).unref();
   setTimeout(archiveCleanupPass, 15_000).unref(); // 启动后先扫一次
   setInterval(archiveCleanupPass, 30 * 60 * 1000).unref(); // 每 30 分钟定时扫描
   // resume a configured two-way bot。此前 .catch(() => undefined) 把启动期
