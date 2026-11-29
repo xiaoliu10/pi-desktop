@@ -264,8 +264,8 @@
 **验收**：项目配对优先于全局配对，新会话和已有会话按实际工作目录选择。保存一个项目的配对不影响其他项目。项目模型不可用则停止对应调用，绝不回退到全局（公司）模型。允许显式清除项目覆盖恢复全局配对；清除覆盖同样视为配对变更。
 
 - 有效配对按 canonical(cwd) 解析（`readEffectiveOrchestratorPair`：项目覆盖 → 全局 → undefined），通过目录符号链接打开也命中同一项；`pickDirectory` 在主进程边界即归一成真实路径，渲染层不做文件系统解析。
-- 保存配对（新增/修改/清除）触发 `onOrchestratorPreferencesChanged`：仍按旧配对运行的任务立即取消，`clear_queue` 回收 pi 远端队列，未发出的排队追问保留在 Desktop（`deferredQueue`），旧端点收到零个新请求。
-- 所有发送/角色切换/队列编辑入口在远端操作前先 `checkProjectPair`，配对不一致或缺失即 fail-closed；`queueEdit` 必须在 `clear_queue` 之前拒绝，避免清空后报错导致追问丢失。
+- 保存配对（新增/修改/清除）触发 `onOrchestratorPreferencesChanged`：仍按旧配对运行的任务立即取消，Desktop 按顺序发送 `clear_queue` 和 `abort`，设置保存等待旧运行时确认停止。工具结果不再触发旧模型续轮。排队追问可通过停止操作取回，再次手动发送使用新配对。
+- 所有发送/角色切换/队列编辑入口在远端操作前先 `checkProjectPair`，配对不一致或缺失即 fail-closed；`queueEdit` 在清队列前和应答后都检查配对。若保存与编辑并发，按清队列应答收回原文与附件，每个输入只保留一次。
 
 **状态**：待发版。**上游依赖**：pi 的模型切换与状态回读。**回归触发**：项目偏好持久化、会话连接、模型切换、角色交接与队列路径，见 tests/orchestrator-{settings,composer,integration}.test.ts、tests/pi-backend.test.ts 与 tests/orchestrator-composer.browser.cjs。
 

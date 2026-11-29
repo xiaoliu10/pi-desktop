@@ -8,12 +8,12 @@ README 只保留最近版本摘要；本文件为完整记录。
 ### English
 
 - Configure a separate Orchestrator planner and executor for each project in Settings → Models. A project with its own pair uses it for both new and existing conversations; projects without an override keep using the global pair. Directory symlinks resolve to the same project key.
-- A project pair never falls back to the global pair. When its model is unavailable, or you change/remove the pair while a task is running, the old task is cancelled, its queued follow-ups are reclaimed in Desktop, and no further request reaches the old model.
+- If a project model is unavailable, its call stops. Changing the pair or restoring global settings stops the running task, including tool continuations. Use Stop to retrieve queued follow-ups. Your next message uses the updated pair.
 
 ### 中文
 
 - 在「设置 → 模型」为每个项目单独配置 Orchestrator 规划者和执行者。新会话和已有会话都使用项目配对，未单独配置的项目继续用全局配对；目录符号链接会归一成同一个项目键。
-- 项目配对不会回退到全局配对。项目模型不可用，或任务运行中修改/清除配对时，旧任务立即取消，已排队的追问保留在 Desktop，旧模型不会再收到新请求。
+- 项目模型不可用时，对应调用会停止。修改配对或恢复全局设置会停止当前任务，包括工具调用后的续轮。可点击「停止」取回排队的追问，下一次发送使用新配对。
 
 ## [0.1.60] - 2026-11-29
 

@@ -202,12 +202,10 @@ function registerIpc() {
     return automations!.saveWorkflow({...data.workflow,id:'',scope:'global',cwd:''});
   });
   handle('settingsSnapshot', cwd => settings.snapshot(cwd));
-  handle('saveDesktopSettings', patch => {
+  handle('saveDesktopSettings', async patch => {
     settings.savePreferences(patch);
-    // Orchestrator 项目/全局配对变化：冻结仍按旧配对运行的任务并回收其远端队列，
-    // 避免排队追问与会话历史继续发往旧（可能是公司）模型。
     if (patch && typeof patch === 'object' && ('orchestratorProjectPair' in patch || 'orchestratorPair' in patch)) {
-      host.backend.onOrchestratorPreferencesChanged();
+      await host.backend.onOrchestratorPreferencesChanged();
     }
     // 归档/自动删除相关设置保存后立刻扫描一次，否则最长要等 30 分钟定时器才生效。
     if (patch && typeof patch === 'object' && ('autoArchive' in patch || 'archiveRetentionDays' in patch || 'autoDeleteArchived' in patch || 'autoDeleteArchivedDays' in patch)) setTimeout(archiveCleanupPass, 200);
