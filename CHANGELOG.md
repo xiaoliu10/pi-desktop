@@ -5,6 +5,14 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ## [Unreleased]
 
+### English
+
+- Fix the workbench browser so pages fill the available height instead of leaving a large blank area below.
+
+### 中文
+
+- 修复工作台浏览器网页只显示顶部一小段的问题，网页现在会填满可用高度。
+
 ## [0.1.61] - 2026-11-29
 
 ### English
