@@ -22,14 +22,14 @@ async (page) => {
       const providers = ['alpha', 'beta'].map(id => ({ id, name: id, enabled: true, source: 'models.json', auth: id === 'alpha' ? 'api_key' : 'none', modelCount: 1,
         models: [{ id: 'shared/id', name: 'Same', reasoning: id === 'alpha' }],
       }));
-      const projectPairs = React.useMemo(() => window.__projectPairs ?? { '/Users/me/work': { planner: { provider: 'beta', modelId: 'shared/id' }, executor: { provider: 'beta', modelId: 'shared/id' }, reworkLimit: 1 } }, []);
+      const projectPairs = React.useMemo(() => window.__projectPairs ?? { '/projects/example/work': { planner: { provider: 'beta', modelId: 'shared/id' }, executor: { provider: 'beta', modelId: 'shared/id' }, reworkLimit: 1 } }, []);
       return React.createElement(SettingsPage, scenario === 'project' ? {
         page: 'models', query: '', providers, providerForm: { open: false }, labels: replicaLabels('zh').settings,
         orchestratorProjects: [
-          { path: '/Users/me/aqa', name: 'ashare-quant-agent' },
-          { path: '/Users/me/work', name: 'billing-service' },
+          { path: '/projects/example/aqa', name: 'ashare-quant-agent' },
+          { path: '/projects/example/work', name: 'billing-service' },
         ],
-        orchestratorProjectPairs: projectPairs, orchestratorProject: '/Users/me/aqa',
+        orchestratorProjectPairs: projectPairs, orchestratorProject: '/projects/example/aqa',
         onPickOrchestratorProject: async () => window.picked,
         onSaveProjectPair: async (cwd, next) => { window.projectWrites.push([cwd, next]); },
       } : {
@@ -89,10 +89,10 @@ async (page) => {
   const optionNames = await picker.getByRole('option').allTextContents();
   assert(optionNames.some(t => t.includes('ashare-quant-agent')) && optionNames.some(t => t.includes('billing-service')), '下拉列出侧栏项目');
   assert(await picker.getByRole('option', { name: /billing-service/ }).textContent().then(t => /已配置/.test(t)), '已配置覆盖的项目有标记');
-  assert(await picker.inputValue() === '/Users/me/aqa', '默认选中当前项目');
+  assert(await picker.inputValue() === '/projects/example/aqa', '默认选中当前项目');
   const row = page.getByRole('button', { name: '配置项目配对' });
-  assert(await page.getByText('/Users/me/aqa', { exact: true }).waitFor().then(() => true) && (await row.locator('..').getByText('使用全局配对').count()) === 1, '当前项目无覆盖时显示使用全局配对');
-  await picker.selectOption('/Users/me/work');
+  assert(await page.getByText('/projects/example/aqa', { exact: true }).waitFor().then(() => true) && (await row.locator('..').getByText('使用全局配对').count()) === 1, '当前项目无覆盖时显示使用全局配对');
+  await picker.selectOption('/projects/example/work');
   await page.getByText('beta / shared/id → beta / shared/id · 最多返工 1 次').waitFor();
   await row.click();
   const pdialog = page.getByRole('dialog', { name: '项目编排配对' });
@@ -102,17 +102,17 @@ async (page) => {
   await pdialog.getByRole('button', { name: '保存', exact: true }).click();
   await pdialog.waitFor({ state: 'hidden' });
   const write = await page.evaluate(() => window.projectWrites.at(-1));
-  assert(write[0] === '/Users/me/work' && write[1].planner.provider === 'alpha', '保存写入所选项目');
+  assert(write[0] === '/projects/example/work' && write[1].planner.provider === 'alpha', '保存写入所选项目');
   // 「其他目录…」：选了侧栏之外的目录也能配置
   // 「其他目录…」：选了侧栏之外的目录也能配置，并作为新选项保留在下拉里。
-  await page.evaluate(() => { window.picked = '/Users/me/other'; });
+  await page.evaluate(() => { window.picked = '/projects/example/other'; });
   await picker.selectOption('__other__');
-  await page.getByText('/Users/me/other', { exact: true }).waitFor();
-  assert(await picker.inputValue() === '/Users/me/other' && await picker.getByRole('option', { name: 'other' }).count() === 1, '侧栏之外的目录进入下拉并选中');
+  await page.getByText('/projects/example/other', { exact: true }).waitFor();
+  assert(await picker.inputValue() === '/projects/example/other' && await picker.getByRole('option', { name: 'other' }).count() === 1, '侧栏之外的目录进入下拉并选中');
   // 取消系统目录对话框时保持原选择，不报错。
   await page.evaluate(() => { window.picked = null; });
   await picker.selectOption('__other__');
-  await page.getByText('/Users/me/other', { exact: true }).waitFor();
-  assert(await picker.inputValue() === '/Users/me/other', '取消选择目录时保持原选择');
+  await page.getByText('/projects/example/other', { exact: true }).waitFor();
+  assert(await picker.inputValue() === '/projects/example/other', '取消选择目录时保持原选择');
   return { writes: await page.evaluate(() => window.projectWrites), browser: '真实设置页，模拟本地保存回调' };
 }
