@@ -1,4 +1,4 @@
-import { OrchestratorPairSetting } from './OrchestratorPairSetting';
+import { OrchestratorPairSetting, ProjectOrchestratorPairSetting, type OrchestratorProjectOption } from './OrchestratorPairSetting';
 import type { OrchestratorPair } from '../../../shared/orchestrator';
 import { ModelMetadataDialog } from './ModelMetadataDialog';
 import type { PiCatalogModel } from '../../../shared/pi';
@@ -20,9 +20,17 @@ import './settings.css';
 
 interface SettingsPageProps extends SettingsProps {
   orchestratorPair?: OrchestratorPair;
+  /** Project shown first in the picker; defaults to the project of the current session or composer. */
+  /** Project shown first in the picker: the current session's or composer's directory. */
   orchestratorProject?: string;
-  projectPair?: OrchestratorPair;
-  onSaveProjectPair?: (pair: OrchestratorPair | null) => Promise<void>;
+  /** Sidebar projects offered by the picker. */
+  orchestratorProjects?: OrchestratorProjectOption[];
+  /** Project overrides keyed by canonical path; directories missing from the sidebar stay selectable. */
+  orchestratorProjectPairs?: Record<string, unknown>;
+  /** Native directory picker behind "Other directory…"; resolves to a canonical path. */
+  onPickOrchestratorProject?: () => Promise<string | null | undefined>;
+  /** Called as (cwd, pair) by the project picker. */
+  onSaveProjectPair?: (cwd: string, pair: OrchestratorPair | null) => Promise<void>;
   onSaveOrchestratorPair?: (pair: OrchestratorPair | null) => Promise<void>;
 }
 
@@ -424,7 +432,7 @@ function ModelsPane(props: SettingsPageProps) {
               <div className="pi-settingrow__desc">{props.defaultModelLabel ?? L.noDefault}</div>
             </div>
           </div>
-          {props.orchestratorProject && props.onSaveProjectPair && <OrchestratorPairSetting key={props.orchestratorProject} project={props.orchestratorProject} pair={props.projectPair} providers={props.providers} onSave={props.onSaveProjectPair} />}
+          {props.onSaveProjectPair && <ProjectOrchestratorPairSetting projects={props.orchestratorProjects ?? []} projectPairs={props.orchestratorProjectPairs ?? {}} current={props.orchestratorProject} onPickProject={props.onPickOrchestratorProject ?? (async () => undefined)} providers={props.providers} onSave={props.onSaveProjectPair} />}
           {props.onSaveOrchestratorPair && <OrchestratorPairSetting pair={props.orchestratorPair} providers={props.providers} onSave={props.onSaveOrchestratorPair} />}
         </div>
       </section>
