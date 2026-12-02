@@ -60,10 +60,43 @@ describe('Orchestrator 实时与历史任务', () => {
     const data = messages(user('任务'), marker('T', 'executor', 1, live.startedAt + 1), user('补充说明'));
     expect(buildOrchestratorTimeline(data, live).map(t => t.source)).toEqual(['live']);
   });
-  it('纯问答、主动停止、返工超限各有终态，即使历史尚未到达', () => {
+  it('纯问答、主动停止、接管后卡死各有终态，即使历史尚未到达', () => {
     const m = machine(); const qa = m.begin('QA'); m.onSettled('QA', { planToolCalls: 0 });
     const stopped = m.begin('stop'); m.cancel('stop');
-    const blocked = m.begin('blocked'); for (const count of [1, 0, 1, 0, 1]) m.onSettled('blocked', { planToolCalls: count });
-    expect([qa, stopped, blocked].map(live => buildOrchestratorTimeline([], live)[0].steps.at(-1)?.phase)).toEqual(['done', 'cancelled', 'blocked']);
+    const taken = m.begin('taken'); for (const count of [1, 0, 1, 0, 1]) m.onSettled('taken', { planToolCalls: count });
+    // 返工耗尽不再是终态：进入规划者接管
+    expect(taken.phase).toBe('diagnosing');
+    expect(buildOrchestratorTimeline([], taken)[0].steps.at(-1)?.phase).toBe('diagnosing');
+    // 接管回合内继续反复改清单，撞护栏后才 blocked
+    m.recordTakeoverTurn('taken', { planToolCalls: 2 });
+    m.recordTakeoverTurn('taken', { planToolCalls: 1 });
+    const stalled = m.recordTakeoverTurn('taken', { planToolCalls: 1 });
+    expect(stalled.phase).toBe('blocked');
+    expect([qa, stopped, stalled].map(live => buildOrchestratorTimeline([], live)[0].steps.at(-1)?.phase)).toEqual(['done', 'cancelled', 'blocked']);
+  });
+  it('接管后规划者停止修订即完成，时间线收口为 done', () => {
+    const m = machine(); const live = m.begin('T'); for (const count of [1, 0, 1, 0, 1]) m.onSettled('T', { planToolCalls: count });
+    expect(live.phase).toBe('diagnosing');
+    const done = m.recordTakeoverTurn('T', { planToolCalls: 0 });
+    expect(done.phase).toBe('done');
+    expect(buildOrchestratorTimeline([], done)[0].steps.at(-1)?.phase).toBe('done');
+  });
+});
+
+
+describe('Orchestrator 接管交接的历史投影', () => {
+  it('把 planner-takeover / takeover-* 原因映射到正确阶段', () => {
+    const m = new OrchestratorMachine({ planner: { provider: 'p', modelId: 'a' }, executor: { provider: 'p', modelId: 'b' }, reworkLimit: 0 });
+    const live = m.begin('T');
+    for (const count of [1, 0, 1]) m.onSettled('T', { planToolCalls: count });
+    // reworkLimit 0 → 第一次复核修订即接管
+    expect(live.phase).toBe('diagnosing');
+    let tasks = buildOrchestratorTimeline(messages(marker('T', 'planner', 1)), live);
+    expect(tasks.at(-1)!.steps.at(-1)?.phase).toBe('diagnosing');
+    // 接管收口
+    const done = m.recordTakeoverTurn('T', { planToolCalls: 0 });
+    expect(done.handoffs.at(-1)?.reason).toBe('takeover-accepted');
+    tasks = buildOrchestratorTimeline(messages(marker('T', 'planner', 1)), done);
+    expect(tasks.at(-1)!.steps.at(-1)?.phase).toBe('done');
   });
 });

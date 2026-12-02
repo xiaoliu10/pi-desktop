@@ -10,6 +10,7 @@ import { SessionIndex } from '../src/main/pi/session-index';
 import { discoverPi } from '../src/main/pi/environment';
 import type { PiEvent } from '../src/shared/pi';
 import type { OrchestratorPair } from '../src/shared/orchestrator';
+import { ORCHESTRATOR_TAKEOVER_STALL_LIMIT } from '../src/main/pi/orchestrator';
 
 /**
  * Orchestrator 切片 1：真实 bundled pi + 本地模拟双模型（零计费）。
@@ -367,4 +368,84 @@ it.skipIf(!real)('tool restore: leaving plan mode restores write tools in the sa
   const toolsByRole = requests.map(r => ({ model: r.model, lastRole: r.lastRole, tools: r.tools }));
   expect(toolsByRole.filter(r => r.model === 'model-a' && r.lastRole === 'user').every(r => !r.tools.includes('write'))).toBe(true);
   expect(toolsByRole.filter(r => r.model === 'model-b' && r.lastRole === 'user').every(r => r.tools.includes('write'))).toBe(true);
+}, 60000);
+
+// ---------------------------------------------------------------------------
+// 返工耗尽 → 规划者（决策模型）接管：目标明确时任务不得停在 blocked。
+// 链路：复核再次改清单但 reworks 已达上限 → diagnosing（planner 带执行权限续跑）
+// → planner 不再改清单 = done；接管期间持续改清单撞护栏 = blocked。
+// ---------------------------------------------------------------------------
+
+
+/** plan 审批轮询：planReady 出现即批准当前任务/版本，直到进入终态或超时（由调用方的 waitFor 兜底）。 */
+async function autoApprovePlans(backend: PiBackend, key: string) {
+  for (let i = 0; i < 80; i++) {
+    await new Promise(r => setTimeout(r, 250));
+    const view = backend.runs().find(x => x.key === key);
+    const o = view?.orchestrator;
+    if (view && o && view.planReady && view.status === 'idle') {
+      try { await backend.approveOrchestratorPlan(key, o.taskId!, o.planRevision); }
+      catch { /* 版本已变化时忽略，下一轮按新版本重试 */ }
+    }
+    if (['done', 'blocked', 'cancelled'].includes(view?.orchestrator?.phase ?? '')) break;
+  }
+}
+
+const EXHAUST_SCRIPT: Script = (model, turnStart, turn) => {
+  if (!turnStart) return { deltas: [text('ok')], finish: 'stop' };
+  if (model === 'model-a') {
+    // 回合序：1 规划写清单 → 2 复核改清单(返工1) → 3 复核改清单(返工2) → 4 复核改清单(耗尽→接管) → 5 接管收口
+    if (turn === 1) return { deltas: [planCall('plan-1', '第一步')], finish: 'tool_calls' };
+    if (turn <= 4) return { deltas: [planCall(`plan-${turn}`, `步骤${turn}（修订）`)], finish: 'tool_calls' };
+    return { deltas: [text('接管完成：验收项全部达成')], finish: 'stop' };
+  }
+  return { deltas: [text('执行完成')], finish: 'stop' };
+};
+
+it.skipIf(!real)('planner takeover: rework-exhausted review re-dispatches the planner with write access until it accepts', async () => {
+  const { backend, project, requests } = await harness(EXHAUST_SCRIPT);
+  const run = await backend.connect({ cwd: project, trustProject: false, permission: 'plan', orchestrator: PAIR });
+  await backend.prompt(run.key, '目标明确的任务', 'followUp');
+  // plan 审批卡不产生 select 事件：轮询 planReady，用产品 IPC 批准每次计划修订。
+  await autoApprovePlans(backend, run.key);
+  await vi.waitFor(() => expect(backend.runs().find(r => r.key === run.key)?.orchestrator?.phase).toBe('done'), { timeout: 30000, interval: 100 });
+  const view = backend.runs().find(r => r.key === run.key)!;
+  expect(view.accessMode).toBe('plan'); // 收口后恢复用户权限
+  // 回合序列：A 规划、B、A 复核、B、A 复核、B、A 复核(耗尽→接管)、A 接管收口
+  expect(requests.filter(r => r.lastRole === 'user').map(r => r.model)).toEqual(
+    ['model-a', 'model-b', 'model-a', 'model-b', 'model-a', 'model-b', 'model-a', 'model-a']);
+  const task = view.orchestrator!;
+  expect(task.handoffs.map(h => h.reason)).toEqual([
+    'plan-written', 'executor-done', 'plan-revised', 'executor-done', 'plan-revised', 'executor-done', 'planner-takeover', 'takeover-accepted']);
+  // 接管回合的工具集包含 write（决策模型亲自执行需要写权限）
+  const takeoverTools = requests.filter(r => r.model === 'model-a' && r.lastRole === 'user').at(-1)!.tools;
+  expect(takeoverTools).toContain('write');
+}, 60000);
+
+it.skipIf(!real)('planner takeover stalls after repeated revisions and blocks with the reason', async () => {
+  const { backend, project, requests } = await harness((model, turnStart, turn) => {
+    if (!turnStart) return { deltas: [text('ok')], finish: 'stop' };
+    if (model === 'model-a') {
+      if (turn === 1) return { deltas: [planCall('plan-1', '第一步')], finish: 'tool_calls' };
+      // 复核与接管阶段永远改清单：撞接管护栏
+      return { deltas: [planCall(`plan-${turn}`, `步骤${turn}（修订）`)], finish: 'tool_calls' };
+    }
+    return { deltas: [text('执行完成')], finish: 'stop' };
+  });
+  const run = await backend.connect({ cwd: project, trustProject: false, permission: 'ask', orchestrator: PAIR });
+  await backend.prompt(run.key, '永远改清单的任务', 'followUp');
+  await autoApprovePlans(backend, run.key);
+  await vi.waitFor(() => expect(backend.runs().find(r => r.key === run.key)?.orchestrator?.phase).toBe('blocked'), { timeout: 30000, interval: 100 });
+  const task = backend.runs().find(r => r.key === run.key)!.orchestrator!;
+  expect(task.handoffs.at(-1)?.reason).toBe('takeover-stalled');
+  // 护栏规模：A 的 user 回合 = 1 规划 + 3 复核（最后一次耗尽→接管）+ 3 接管停滞 = 7；
+  // 接管停滞达 ORCHESTRATOR_TAKEOVER_STALL_LIMIT(3) 即 blocked。
+  const aUserTurns = requests.filter(r => r.model === 'model-a' && r.lastRole === 'user').length;
+  expect(aUserTurns).toBe(7);
+  const view2 = backend.runs().find(r => r.key === run.key)!;
+  expect(view2.orchestrator?.takeoverTurns).toBe(ORCHESTRATOR_TAKEOVER_STALL_LIMIT);
+  // blocked 后零续跑：停止后再等待 1.5s 无新模型请求
+  const after = requests.length;
+  await new Promise(r => setTimeout(r, 1500));
+  expect(requests.length).toBe(after);
 }, 60000);

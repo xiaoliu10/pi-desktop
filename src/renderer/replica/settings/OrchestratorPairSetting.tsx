@@ -11,6 +11,71 @@ interface Props {
   onSave: (pair: OrchestratorPair | null) => Promise<void>;
 }
 
+/** One selectable project in the picker: a sidebar project, or a directory that only has an override. */
+export interface OrchestratorProjectOption { path: string; name: string }
+
+const OTHER = '__other__';
+
+/**
+ * Project picker + the pair row of the selected project. Options are the sidebar
+ * projects merged with every directory that already has an override, so a pair
+ * saved for a project that is no longer in the sidebar can still be reviewed or
+ * restored. "Other directory…" keeps the native picker for projects that were
+ * never opened in Desktop.
+ */
+export function ProjectOrchestratorPairSetting(props: {
+  projects: OrchestratorProjectOption[];
+  projectPairs: Record<string, unknown>;
+  current?: string;
+  onPickProject: () => Promise<string | null | undefined>;
+  providers: ProviderCardData[];
+  onSave: (cwd: string, pair: OrchestratorPair | null) => Promise<void>;
+}) {
+  const { projects, projectPairs, current, onPickProject } = props;
+  // 下拉的三类来源：侧栏项目、已有覆盖但不在侧栏的目录、以及当前会话/输入框所属项目。
+  // 最后一类保证侧栏为空时（全新安装、mock 环境）仍能配置当前项目。
+  const extra = [...Object.keys(projectPairs), ...(current ? [current] : [])].filter(cwd => cwd && !projects.some(p => p.path === cwd));
+  const options = [...projects, ...[...new Set(extra)].map(path => ({ path, name: pathBase(path) }))];
+  const [picked, setPicked] = useState<string>();
+  const [selected, setSelected] = useState<string>(current && options.some(p => p.path === current) ? current : (options[0]?.path ?? ''));
+  const [picking, setPicking] = useState(false);
+  const [pickError, setPickError] = useState('');
+  const names = new Map(options.map(option => [option.path, option.name]));
+  names.set(selected, names.get(selected) ?? pathBase(selected));
+  const choose = async (value: string) => {
+    if (value !== OTHER) { setSelected(value); return; }
+    if (picking) return;
+    setPicking(true); setPickError('');
+    try {
+      const cwd = await onPickProject();
+      // Cancelling the native dialog keeps the previous selection.
+      if (cwd) { setPicked(cwd); setSelected(cwd); }
+    } catch (e) { setPickError(e instanceof Error ? e.message : String(e)); }
+    finally { setPicking(false); }
+  };
+  const exists = selected && (options.some(option => option.path === selected));
+  return <div className="pi-settingrows-group">
+    <div className="pi-settingrow">
+      <div className="pi-settingrow__text">
+        <div className="pi-settingrow__title">项目编排配对</div>
+        <div className="pi-settingrow__desc">为每个项目选择规划者和执行者；未单独配置的项目使用全局配对。</div>
+      </div>
+      <div className="pi-settingrow__control pi-settingrow__control--select">
+        <select className="pi-settingrow__select" aria-label="项目" value={selected} disabled={picking && !selected} onChange={e => void choose(e.target.value)}>
+          {!options.length && <option value="">尚无项目</option>}
+          {selected && !exists && <option value={selected}>{names.get(selected)}（{selected}）</option>}
+          {options.map(option => <option key={option.path} value={option.path}>{option.name}{Object.hasOwn(projectPairs, option.path) ? '（已配置）' : ''}</option>)}
+          <option value={OTHER}>其他目录…</option>
+        </select>
+      </div>
+    </div>
+    {pickError && <em className="pi-providerform__err" role="alert">{pickError}</em>}
+    {selected && <OrchestratorPairSetting key={selected} project={selected} pair={isOrchestratorPair(projectPairs[selected]) ? projectPairs[selected] : undefined} providers={props.providers} onSave={pair => props.onSave(selected, pair)} />}
+  </div>;
+}
+
+function pathBase(p: string) { const parts = p.split(/[\\/]/).filter(Boolean); return parts.at(-1) ?? p; }
+
 export function OrchestratorPairSetting(props: Props) {
   const [open, setOpen] = useState(false);
   const { pair } = props;

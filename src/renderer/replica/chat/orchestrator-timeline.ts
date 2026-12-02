@@ -29,6 +29,7 @@ export interface OrchestratorTimelineTask {
 const phaseAfter: Record<OrchestratorHandoff['reason'], OrchestratorPhase> = {
   'plan-written': 'executing', 'plan-revised': 'executing', 'executor-done': 'reviewing',
   'no-plan': 'done', 'plan-unchanged': 'done', cancelled: 'cancelled', 'rework-exhausted': 'blocked',
+  'planner-takeover': 'diagnosing', 'takeover-accepted': 'done', 'takeover-stalled': 'blocked',
 };
 
 /** 历史只显示已落盘的交接。翻页可能只拿到任务中段，此时不补造开始或终态。 */

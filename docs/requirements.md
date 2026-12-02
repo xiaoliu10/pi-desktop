@@ -261,13 +261,30 @@
 
 **需求**：用户可为当前项目指定规划者、执行者、思考等级和返工上限，项目设置保存在本机 Desktop 偏好中。
 
-**验收**：项目配对优先于全局配对，新会话和已有会话按实际工作目录选择。保存一个项目的配对不影响其他项目。项目模型不可用则停止对应调用，绝不回退到全局（公司）模型。允许显式清除项目覆盖恢复全局配对；清除覆盖同样视为配对变更。
+**验收**：项目配对优先于全局配对，新会话和已有会话按实际工作目录选择。保存一个项目的配对不影响其他项目。项目模型不可用则停止对应调用，绝不回退到全局（公司）模型。允许显式清除项目覆盖恢复全局配对；清除覆盖同样视为配对变更。设置页用下拉框列出侧栏项目和已有覆盖的目录，切换项目即可查看或修改它的配对，不必回侧栏切换会话；从未在 Desktop 打开的目录通过「其他目录…」选择。
 
+- 设置页的项目选择器合并三类来源：侧栏项目（`desktopPreferences.projects`）、已有覆盖但不在侧栏的目录、以及「其他目录…」通过 `pickDirectory` 选中的目录（主进程归一为 canonical 路径）。已配置覆盖的项目带「已配置」标记；默认选中当前会话或输入框所属项目。选中项目后复用同一个配对编辑器，保存按 `(cwd, pair)` 写入对应项目。
 - 有效配对按 canonical(cwd) 解析（`readEffectiveOrchestratorPair`：项目覆盖 → 全局 → undefined），通过目录符号链接打开也命中同一项；`pickDirectory` 在主进程边界即归一成真实路径，渲染层不做文件系统解析。
 - 保存配对（新增/修改/清除）触发 `onOrchestratorPreferencesChanged`：仍按旧配对运行的任务立即取消，Desktop 按顺序发送 `clear_queue` 和 `abort`，设置保存等待旧运行时确认停止。工具结果不再触发旧模型续轮。排队追问可通过停止操作取回，再次手动发送使用新配对。
 - 所有发送/角色切换/队列编辑入口在远端操作前先 `checkProjectPair`，配对不一致或缺失即 fail-closed；`queueEdit` 在清队列前和应答后都检查配对。若保存与编辑并发，按清队列应答收回原文与附件，每个输入只保留一次。
 
 **状态**：待发版。**上游依赖**：pi 的模型切换与状态回读。**回归触发**：项目偏好持久化、会话连接、模型切换、角色交接与队列路径，见 tests/orchestrator-{settings,composer,integration}.test.ts、tests/pi-backend.test.ts 与 tests/orchestrator-composer.browser.cjs。
+
+---
+
+### R-plan-05　返工耗尽后决策模型接管，目标未达成不停摆
+
+**需求**：当规划者在复核阶段连续修订计划、返工次数达到 `reworkLimit` 后，任务不再以 `blocked` 终态停摆，而是进入 `diagnosing` 阶段：决策模型（规划者）保留同一模型、切回用户批准的执行权限，亲自完成剩余项。参考 Antigravity `/goal`「目标未验证完成前不允许提前结束」的不中断语义，但不引入新模型、不自动放行。
+
+**验收**：
+- 耗尽时的交接原因为 `planner-takeover`，阶段为 `diagnosing`、`activeRole` 仍是 `planner`；时间线显示「规划者接管 · 亲自执行」。
+- 接管回合具备执行权限（与执行者同档，写工具可用），不再经过计划审批门；收口后恢复用户原始访问模式。
+- 规划者在接管回合停止改写任务清单（`planToolCalls=0`）视为亲自完成，以 `takeover-accepted` 收口为 `done`。
+- 护栏：接管后仍持续改写清单达 `ORCHESTRATOR_TAKEOVER_STALL_LIMIT`（3）次，判定决策模型自身停滞，以 `takeover-stalled` 转 `blocked` 并说明原因；不会无限烧钱循环。
+- 用户停止优先于任何接管续跑（既有 `cancel` 不变）；新用户发送会取消未完成的接管任务。
+- 角色交接去重键含 `reason`：接管 handoff 与上一轮 `executor-done` 同 taskId/role/planRevision 时仍各自派发一次，不被旧去重键吞掉。
+
+**状态**：满足（本地）。**上游依赖**：pi `set_model`、custom message（`desktop-orchestrator-continue`）。**回归触发**：改 `src/main/pi/orchestrator.ts` 的 `onSettled/recordTakeoverTurn`、`backend.ts` 的 `advanceOrchestrator`、`extensions/desktop-policy/retry-continuation.mjs` 的 handoff 去重；见 tests/orchestrator-machine.test.ts、orchestrator-integration.test.ts、orchestrator-timeline.{test.ts,browser.cjs}、retry-continuation.test.ts。
 
 ---
 
@@ -517,6 +534,7 @@
 
 **验收**：
 - `handled` 应答到达时，若本会话当前回合归属就是这次发送（`agent_start` 先于 `handled` 到达），输入框与 store 草稿保持为空，不提示「文字已退回输入框」，计时与乐观气泡保留交给真实回合收口。
+- **不依赖事件到达竞速（2026-12-02 用户实报回归）**：pi-goal-x 的 `/goal`、`/sisyphus`、带参 `/goal-tweak` 处理器不 `await sendUserMessage` 就返回，pi 在内部回合 `agent_start` 发出**之前**先回 `disposition: handled`，因此 `agent_start` 通常晚于 `handled` 到达。仅靠 `activeTurn` 判定会在常见时序下把已发出的 `/goal` 退回输入框。改为用命令名确定性识别起草命令（`isTurnStartingGoalCommand`，裸 `/goal-tweak` 与 `-direct` 不算），与竞速判据取 OR，让慢路径与快路径落到同一处理：草稿保持为空、不提示退回。纯函数回归 `tests/pi-composer.test.ts`、store 时序回归 `tests/slash-command-handled.test.ts`（handled 先到、无 agent_start）、真实浏览器 `tests/goal-draft-cleared.browser.cjs`（含同一时序用例）。
 - `/goal-list` 与 `/goal-focus` 在完整命令被高亮时按一次 Enter 即执行。当前会话展示插件返回的列表、空目标提示或聚焦结果；多个目标可选择。无附件的命令成功执行后清空输入框。浏览器回归见 `tests/goal-command-feedback.browser.cjs`。
 - 其余未启动回合的命令沿用草稿恢复规则：撤乐观气泡与计时，原文与附件退回归属会话的输入框并提示。
 - 回归：`tests/slash-command-handled.test.ts`（store 层两种来源）、`tests/goal-draft-cleared.browser.cjs`（真实 Composer：`/goal` 发送后输入框为空，`/plan` 仍退回文字）。
@@ -564,6 +582,7 @@
 **验收**：
 - 左键点链接：新增一个浏览器标签页（**不**复用/顶掉已有标签，用户选定策略），并自动打开工作台、切到 browser tab。
 - 已有工作台开着但停在别的 tab：切到 browser tab，不新增面板。
+- 「适应窗口」时，内嵌网页填满地址栏下方的可用视口，并随面板尺寸调整。固定视口仍按预设显示。`tests/browser-viewport.electron.cjs` 在真实 Electron 中核对网页与容器尺寸。
 - 右键链接：弹出菜单，含「在侧栏浏览器中打开」（默认项）与「用系统浏览器打开」；点后者才 `window.open`，且不重复进侧栏。
 - 兜底：无接收方（`BrowserPanel` 从未挂载、或 replica 单独渲染/测试环境）时退回系统浏览器，链接绝不「点了没反应」。
 - 非 `http(s)`（`file://` 交付文件等）行为不变：仍走 `openLocalFile`，右键不弹菜单。

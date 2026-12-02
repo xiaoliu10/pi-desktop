@@ -24,10 +24,12 @@ async (page) => {
     let emit = null;
     // 每次发送由测试脚本决定：'handled' 前是否先投递 agent_start（模拟 /goal 的 sendUserMessage）。
     window.turnBeforeHandled = false;
+    // 真实 pi-goal-x 时序：goal 处理器不 await sendUserMessage，handled 应答先于内部回合 agent_start 到达。
+    window.goalWithoutAgentStart = false;
     window.localPi = {
       onEvent: (fn) => { emit = fn; },
       prompt: () => {
-        if (window.turnBeforeHandled) emit({ type: 'rpc', key: 'mock', generation: 'g', event: { type: 'agent_start' } });
+        if (window.turnBeforeHandled && !window.goalWithoutAgentStart) emit({ type: 'rpc', key: 'mock', generation: 'g', event: { type: 'agent_start' } });
         return Promise.resolve('handled');
       },
       history: () => Promise.resolve({ branch: [] }),
@@ -72,6 +74,16 @@ async (page) => {
   assert(await page.evaluate(() => window.store.getState().draftText === ''), `/goal 发送后 store 草稿应保持为空，实际：${JSON.stringify((await page.evaluate(() => window.store.getState().draftText)))}`);
   assert((await input.inputValue()) === '', `/goal 发送后输入框应清空，实际残留：${JSON.stringify(await input.inputValue())}`);
   assert(await page.evaluate(() => !window.store.getState().notifications.some(n => (n.title || '').includes('文字已退回输入框'))), '/goal 不应提示「文字已退回输入框」');
+
+  // ③ 真实时序回归：/goal 的 handled 先到、agent_start 尚未到达 → 输入框仍必须保持为空
+  await page.evaluate(() => { window.goalWithoutAgentStart = true; window.turnBeforeHandled = true; window.store.setState({ runs: [{ key: 'mock', status: 'idle', generation: 'g', pending: 0 }], sends: [], sentAt: undefined, pendingPrompt: undefined, pendingPromptAt: undefined, notifications: [] }); });
+  await input.fill(GOAL);
+  await page.waitForTimeout(400);
+  await input.press('Enter');
+  await page.waitForTimeout(250); // 越过草稿防抖窗口，确认没有延迟退回
+  assert(await page.evaluate(() => window.store.getState().draftText === ''), `真实时序下 /goal 草稿应保持为空，实际：${JSON.stringify(await page.evaluate(() => window.store.getState().draftText))}`);
+  assert((await input.inputValue()) === '', `真实时序下输入框应清空，实际残留：${JSON.stringify(await input.inputValue())}`);
+  assert(await page.evaluate(() => !window.store.getState().notifications.some(n => (n.title || '').includes('文字已退回输入框'))), '真实时序下 /goal 不应提示退回输入框');
 
   // ① /plan：命令吞掉文字、不产生回合 → 既有行为保留：文字退回 + 提示
   // 前提是会话空闲：上一步 /goal 启动的回合仍在进行，先把它收口。

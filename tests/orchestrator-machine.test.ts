@@ -43,7 +43,7 @@ describe('OrchestratorMachine', () => {
     expect(done.handoffs.at(-1)?.reason).toBe('plan-unchanged');
   });
 
-  it('planner revises plan during review → executor again; rework limit stops with blocked', () => {
+  it('planner revises plan during review → executor again; exhausted rework enters planner takeover', () => {
     const m = new OrchestratorMachine(pair);
     m.begin('t1');
     m.onSettled('t1', { planToolCalls: 1 });   // → executing (rev 1)
@@ -57,9 +57,83 @@ describe('OrchestratorMachine', () => {
     expect(third.phase).toBe('executing');
     expect(third.reworks).toBe(2);
     m.onSettled('t1', { planToolCalls: 0 });
-    const blocked = m.onSettled('t1', { planToolCalls: 1 }); // 第 3 次返工 → 上限
-    expect(blocked.phase).toBe('blocked');
-    expect(blocked.handoffs.at(-1)?.reason).toBe('rework-exhausted');
+    const taken = m.onSettled('t1', { planToolCalls: 1 }); // 第 3 次返工 → 上限 → 接管
+    expect(taken.phase).toBe('diagnosing');
+    expect(taken.handoffs.at(-1)?.reason).toBe('planner-takeover');
+  });
+
+  describe('planner takeover after rework exhaustion', () => {
+    const exhaust = (m: OrchestratorMachine) => {
+      m.begin('t1');
+      m.onSettled('t1', { planToolCalls: 1 }); // planning → executing (rev 1)
+      m.onSettled('t1', { planToolCalls: 0 }); // → reviewing
+      m.onSettled('t1', { planToolCalls: 1 }); // revision → executing (rework 1, rev 2)
+      m.onSettled('t1', { planToolCalls: 0 }); // → reviewing
+      m.onSettled('t1', { planToolCalls: 1 }); // revision → executing (rework 2, rev 3)
+      m.onSettled('t1', { planToolCalls: 0 }); // → reviewing
+    };
+
+    it('enters diagnosing with the planner instead of a terminal blocked state', () => {
+      const m = new OrchestratorMachine(pair);
+      exhaust(m);
+      const taken = m.onSettled('t1', { planToolCalls: 1 }); // 复核再次改清单，但返工已耗尽
+      expect(taken.phase).toBe('diagnosing');
+      expect(taken.activeRole).toBe('planner');
+      expect(m.modelFor(taken)).toEqual(pair.planner);
+      expect(taken.handoffs.at(-1)?.reason).toBe('planner-takeover');
+      // 接管阶段规划者需要写权限：只读判据必须放行
+      expect(m.plannerReadOnly(taken)).toBe(false);
+    });
+
+    it('accepts the takeover result once the planner stops revising the checklist', () => {
+      const m = new OrchestratorMachine(pair);
+      exhaust(m);
+      m.onSettled('t1', { planToolCalls: 1 });
+      const done = m.recordTakeoverTurn('t1', { planToolCalls: 0 });
+      expect(done.phase).toBe('done');
+      expect(done.handoffs.at(-1)?.reason).toBe('takeover-accepted');
+    });
+
+    it('keeps diagnosing while the planner still revises the checklist, then blocks on the stall limit', () => {
+      const m = new OrchestratorMachine(pair);
+      exhaust(m);
+      m.onSettled('t1', { planToolCalls: 1 });
+      const first = m.recordTakeoverTurn('t1', { planToolCalls: 2 });
+      expect(first.phase).toBe('diagnosing');
+      const second = m.recordTakeoverTurn('t1', { planToolCalls: 1 });
+      expect(second.phase).toBe('diagnosing');
+      const stalled = m.recordTakeoverTurn('t1', { planToolCalls: 1 });
+      expect(stalled.phase).toBe('blocked');
+      expect(stalled.handoffs.at(-1)?.reason).toBe('takeover-stalled');
+    });
+
+    it('treats recordTakeoverTurn on unknown or terminal tasks as a no-op terminal answer', () => {
+      const m = new OrchestratorMachine(pair);
+      expect(m.recordTakeoverTurn('nope', { planToolCalls: 0 })).toBeUndefined();
+      exhaust(m);
+      m.onSettled('t1', { planToolCalls: 1 });
+      const done = m.recordTakeoverTurn('t1', { planToolCalls: 0 });
+      // 幂等：已收口后重复投递不产生新交接
+      expect(m.recordTakeoverTurn('t1', { planToolCalls: 1 })).toEqual(done);
+      expect(done.handoffs.filter(h => h.reason === 'takeover-accepted')).toHaveLength(1);
+    });
+
+    it('cancels an in-flight diagnosing task and keeps cancel terminal', () => {
+      const m = new OrchestratorMachine(pair);
+      exhaust(m);
+      m.onSettled('t1', { planToolCalls: 1 });
+      expect(m.cancel('t1').phase).toBe('cancelled');
+      expect(m.onSettled('t1', { planToolCalls: 1 }).phase).toBe('cancelled');
+    });
+
+    it('a new user send cancels the unfinished diagnosing task', () => {
+      const m = new OrchestratorMachine(pair);
+      exhaust(m);
+      m.onSettled('t1', { planToolCalls: 1 });
+      const fresh = m.begin('t2');
+      expect(fresh.phase).toBe('planning');
+      expect(m.task('t1')?.phase).toBe('cancelled');
+    });
   });
 
   it('ignore settled events for unknown or finished tasks (no duplicate handoff)', () => {

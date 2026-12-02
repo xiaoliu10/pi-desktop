@@ -1657,6 +1657,39 @@ export class PiBackend {
     const o = run.orchestrator; if (!o || !o.taskId || o.dispatching) return;
     const epoch = run.stopEpoch, generation = run.view.generation, taskId = o.taskId;
     const before = o.machine.task(taskId); if (!before || ['done', 'blocked', 'cancelled'].includes(before.phase)) { this.emitOrchestrator(run); return; }
+    // 接管阶段的回合结算走专用护栏路径（不再进 reviewing 的修订/派发逻辑）。
+    if (before.phase === 'diagnosing') {
+      const settled = o.machine.recordTakeoverTurn(taskId, { planToolCalls: o.planToolCalls });
+      o.planToolCalls = 0;
+      this.emitOrchestrator(run);
+      if (!settled || ['done', 'blocked', 'cancelled'].includes(settled.phase)) {
+        run.view.planReady = false;
+        await this.setEffectiveMode(run.view.key, o.userMode);
+        this.emitOrchestrator(run);
+        return;
+      }
+      // 仍在接管且又改了清单：继续以执行权限派发下一轮接管回合。
+      o.dispatching = true;
+      try {
+        if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch || run.view.generation !== generation) return;
+        const executionMode = o.userMode === 'plan' ? run.view.executionMode ?? 'ask' : o.userMode;
+        if (run.view.accessMode !== executionMode) { await this.setEffectiveMode(run.view.key, executionMode); if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch) return; }
+        if (run.view.status !== 'idle') return;
+        ++run.promptSequence;
+        run.retryEntryId = undefined;
+        run.retry.begin();
+        this.checkProjectPair(run);
+        await run.client.request('prompt', { message: '/desktop-retry-' + generation + '-handoff ' + JSON.stringify({ sessionFile: run.input.file, taskId, role: 'planner', planRevision: settled.planRevision, reason: 'planner-takeover', content: '继续接管：按上一轮清单继续完成未达标项并取证；全部达标后直接回复结论，不要改写清单。' }) });
+      } catch (error) {
+        run.view.error = `Orchestrator 续跑失败：${String((error as Error).message || error)}`;
+        if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch) return;
+        o.machine.cancel(taskId);
+        run.view.planReady = false;
+        await this.setEffectiveMode(run.view.key, o.userMode);
+        this.emitOrchestrator(run);
+      } finally { o.dispatching = false; }
+      return;
+    }
     if (o.turnError) {
       o.machine.cancel(taskId);
       run.view.error = o.turnError;
@@ -1680,19 +1713,30 @@ export class PiBackend {
       this.emitOrchestrator(run);
       return;
     }
+    // 返工耗尽 → 决策模型接管：目标明确时任务不得停在 blocked。
+    // planning 的自动批准门只属于交付新计划；接管回合不再等待审批，
+    // 直接带执行权限续跑（护栏与停止约束不变）。
+    const takeover = next.phase === 'diagnosing';
+    if (takeover) { o.awaitingRevision = undefined; run.view.planReady = false; this.emitOrchestrator(run); }
     o.dispatching = true;
     try {
       if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch || run.view.generation !== generation) return;
       const executionMode = o.userMode === 'plan' ? run.view.executionMode ?? 'ask' : o.userMode;
-      // 阶段 ↔ 权限联动（设计 §4.4：用户选定的访问模式是上限）：执行阶段恢复用户批准的
+      // 阶段 ↔ 权限联动（设计 §4.4：用户选定的访问模式是上限）：执行/接管阶段恢复用户批准的
       // 执行权限（写工具由策略扩展同步恢复），规划/复核阶段回到只读 plan。
-      const wantMode: AccessMode = next.phase === 'executing' ? executionMode : 'plan';
+      // 接管阶段角色仍是 planner，但它在亲自执行剩余项，必须与 executor 同权限。
+      const wantMode: AccessMode = next.phase === 'executing' || next.phase === 'diagnosing' ? executionMode : 'plan';
       if (run.view.accessMode !== wantMode) { await this.setEffectiveMode(run.view.key, wantMode); if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch) return; }
       await this.applyRole(run, next.activeRole);
       if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch || run.view.generation !== generation) return;
       if (run.view.status !== 'idle') return;
-      const instruction = next.activeRole === 'executor' ? '按计划执行；完成后停下等待复核。' : '只读复核执行结果：需要修订就更新清单，验收通过则直接回复。';
+      const instruction = takeover
+        ? `返工次数已用尽（执行者连续 ${before.reworks} 次修订后仍无法满足你的验收标准）。现在由你亲自完成剩余项：先列出未达标项清单，逐项实施并用测试/构建结果取证；全部达标后直接回复结论，不要改写清单。若确有阻塞，说明具体卡点后结束。`
+        : next.activeRole === 'executor' ? '按计划执行；完成后停下等待复核。' : '只读复核执行结果：需要修订就更新清单，验收通过则直接回复。';
+      // reason 取状态机刚记录的交接（避免与状态机的判定逻辑分叉漂移）。
+      const handoffReason = before.handoffs.at(-1)?.reason;
       const payload = { sessionFile: run.input.file, taskId, role: next.activeRole, planRevision: next.planRevision,
+        ...(handoffReason ? { reason: handoffReason } : {}),
         content: approval?.feedback ? instruction + '\n' + approval.feedback : instruction };
       ++run.promptSequence;
       run.retryEntryId = undefined;
