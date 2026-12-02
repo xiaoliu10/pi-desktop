@@ -64,6 +64,8 @@ export class WorkbenchClient {
     deps: { fetch?: FetchLike; timers?: { setInterval: typeof setInterval; clearInterval: typeof clearInterval } } = {},
   ) {
     if (!/^https?:\/\/.+/.test(config.baseUrl)) throw new Error('服务端地址必须是 http(s) URL，不能写死或留空');
+    // 规范化尾斜杠，避免与内部 /api/workbench 前缀拼成双斜杠导致永久离线
+    config.baseUrl = config.baseUrl.replace(/\/+$/, '');
     // SAFETY: 全局 fetch 满足 FetchLike 的子集（返回带 status/json 的 Response），测试可注入替身
     this.fetchImpl = deps.fetch ?? (fetch as unknown as FetchLike);
     this.timers = deps.timers ?? { setInterval, clearInterval };
@@ -149,8 +151,14 @@ export class WorkbenchClient {
     return res.json();
   }
 
+  /** 优雅退出：停止轮询并尽力发送一次离线心跳；网络不通时静默，由服务端按 last_seen 过期判定离线。 */
   stop(): void {
     if (this.timer) { this.timers.clearInterval(this.timer); this.timer = undefined; }
+    try {
+      void this.post('/api/workbench/heartbeat', { deviceId: this.config.deviceId, online: false }).then(() => undefined, () => undefined);
+    } catch {
+      // 离线：忽略，服务端会依据 last_seen 过期判定
+    }
     this.setState('offline');
   }
 }

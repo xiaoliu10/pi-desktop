@@ -39,6 +39,19 @@ describe('WorkbenchClient', () => {
     expect(() => new WorkbenchClient({ ...cfg(), baseUrl: 'not-a-url' }, memStorage())).toThrow(/http\(s\)/);
   });
 
+  it('baseUrl 尾斜杠被规范化，不拼出双斜杠路径', async () => {
+    const urls: string[] = [];
+    const timers = fakeTimers();
+    const fetchImpl = (async (url: string) => {
+      urls.push(url);
+      return { status: 200, json: async () => ({ ok: true, cursor: 0 }) };
+    }) as never;
+    const c = new WorkbenchClient({ ...cfg(), baseUrl: 'http://127.0.0.1:8790///' }, memStorage(), {}, { fetch: fetchImpl, timers });
+    await c.start();
+    expect(urls[0]).toBe('http://127.0.0.1:8790/api/workbench/register');
+    c.stop();
+  });
+
   it('注册成功进入 online，并启动轮询', async () => {
     const { fetchImpl, calls } = fakeFetch({ '/register': { ok: true, cursor: 0 }, '/inbox': { notifications: [], nextCursor: 0 } });
     const timers = fakeTimers();
@@ -126,6 +139,23 @@ describe('WorkbenchClient', () => {
     expect(JSON.parse(decideCall!.init!.body!)).toEqual({ decision: 'approved', reason: '同意' });
     expect(res).toBeTruthy();
     c.stop();
+  });
+
+  it('stop 时尽力发送离线心跳（失败不影响退出）', async () => {
+    const { fetchImpl, calls } = fakeFetch({ '/register': { ok: true, cursor: 0 } });
+    const c = new WorkbenchClient(cfg(), memStorage(), {}, { fetch: fetchImpl, timers: fakeTimers() });
+    await c.start();
+    c.stop();
+    await new Promise((r) => setTimeout(r, 0));
+    const hb = calls.find((x) => x.url.includes('/heartbeat'));
+    expect(hb?.init?.method).toBe('POST');
+    expect(JSON.parse(hb!.init!.body!)).toEqual({ deviceId: 'dev-1', online: false });
+    expect(c.getState()).toBe('offline');
+    // 心跳抛错也不应影响 stop
+    const failing = (async () => { throw new Error('down'); }) as never;
+    const c2 = new WorkbenchClient(cfg(), memStorage(), {}, { fetch: failing, timers: fakeTimers() });
+    expect(() => c2.stop()).not.toThrow();
+    expect(c2.getState()).toBe('offline');
   });
 
   it('并发 poll 不重叠（inflight 去重）', async () => {
