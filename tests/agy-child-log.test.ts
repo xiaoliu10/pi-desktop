@@ -1,0 +1,137 @@
+// 外部 runner 子代理（本机 Antigravity over ACP）没有 pi 会话文件，
+// 面板必须投影它留存的 runner 日志，而不是显示空子会话。
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { subagentChildTranscript } from '../src/main/pi/official-subagent';
+import { childExternalLogPointer } from '../src/main/pi/subagent-snapshots';
+import type { PiHistory } from '../src/main/pi/session-index';
+
+function makeHistory(sessionPath: string, branch: any[] = []): PiHistory {
+  return { session: { path: sessionPath }, branch, entries: branch } as unknown as PiHistory;
+}
+
+describe('external runner child log projection', () => {
+  let tempBase: string, root: string, agentDir: string, savedEnv: string | undefined;
+  const now = Date.now();
+  const sessionKey = 'b'.repeat(64);
+  const callId = 'call-agy1';
+  const wfRunId = 'dddddddd-3333-4333-8333-000000000001';
+  const childRunId = 'eeeeeeee-4444-4444-8444-000000000002';
+
+  beforeEach(() => {
+    tempBase = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-log-test-'));
+    root = path.join(tempBase, 'async-subagent-runs');
+    agentDir = path.join(tempBase, 'agent');
+    fs.mkdirSync(root, { recursive: true });
+    fs.mkdirSync(agentDir, { recursive: true });
+    savedEnv = process.env.PI_SUBAGENTS_TEMP_ROOT;
+    process.env.PI_SUBAGENTS_TEMP_ROOT = tempBase;
+  });
+  afterEach(() => {
+    if (savedEnv === undefined) delete process.env.PI_SUBAGENTS_TEMP_ROOT; else process.env.PI_SUBAGENTS_TEMP_ROOT = savedEnv;
+    try { fs.rmSync(tempBase, { recursive: true, force: true }); } catch { /* gone */ }
+  });
+
+  const parentDir = () => path.join(tempBase, 'parent');
+  const parentPath = () => path.join(parentDir(), 'parent.jsonl');
+  const writeStatus = (runId: string, status: Record<string, unknown>) => {
+    const dir = path.join(root, runId);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify(status));
+    return dir;
+  };
+
+  function fixture(logLines?: string[]) {
+    fs.mkdirSync(parentDir(), { recursive: true });
+    fs.writeFileSync(parentPath(), '');
+    const workflowChildren = {
+      version: 1, parentToolCallId: callId, workflowRunId: wfRunId, inventoryComplete: true, workflowState: 'completed',
+      children: [{ childId: 'agy', runId: childRunId, agent: 'agy-headless', state: 'completed' }],
+    };
+    writeStatus(wfRunId, {
+      runId: wfRunId, toolCallId: callId, sessionId: parentPath(), mode: 'workflow', state: 'completed',
+      startedAt: now - 10000, lastUpdate: now - 500, workflowChildren,
+    });
+    const childDir = writeStatus(childRunId, {
+      runId: childRunId, toolCallId: 'ct-agy', sessionId: parentPath(), mode: 'single', state: 'complete',
+      startedAt: now - 9000, lastUpdate: now - 400, parentWorkflowRunId: wfRunId, workflowKey: 'agy',
+      steps: [{ index: 0, agent: 'agy-headless', status: 'complete' }],
+    });
+    if (logLines) fs.writeFileSync(path.join(childDir, 'external-0.stderr.log'), logLines.join('\n'));
+    const details = {
+      mode: 'workflow', runId: wfRunId, asyncId: wfRunId, asyncDir: path.join(root, wfRunId), results: [],
+      workflowChildren: { ...workflowChildren, inventoryComplete: false, children: [] },
+    };
+    const toolCall = { type: 'message', id: 'm1', message: { role: 'assistant', content: [{ type: 'toolCall', id: callId, name: 'subagent', arguments: { workflow: '/ext/f.js' } }] }, timestamp: new Date().toISOString() };
+    const toolResult = { type: 'message', id: 'm2', message: { role: 'toolResult', toolCallId: callId, toolName: 'subagent', content: [], details } };
+    const history = makeHistory(parentPath(), [toolCall, toolResult]);
+    const index = { subagentHistory: () => history } as any;
+    return { history, index, childDir };
+  }
+
+  const diag = (payload: Record<string, unknown>) => `[agy-acp] ${JSON.stringify(payload)}`;
+
+  it('projects runner progress, permission decisions and the terminal phase', async () => {
+    const { index } = fixture([
+      diag({ phase: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Write file', status: 'completed' } }),
+      diag({ phase: 'permission', decision: 'allow', toolCallId: 't1' }),
+      diag({ phase: 'done', stopReason: 'end_turn' }),
+      'unrelated stderr noise',
+    ]);
+    const result = await subagentChildTranscript(agentDir, sessionKey, index, callId, 'agy');
+    expect('error' in result).toBe(false);
+    const texts = (result as any).messages.map((m: any) => m.content[0].text);
+    expect(texts).toEqual([
+      '· Write file（completed）',
+      '· 权限审批：已允许本次',
+      '· 回合结束（end_turn）',
+    ]);
+  });
+
+  it('shows a denied permission and a failure reason verbatim', async () => {
+    const { index } = fixture([
+      diag({ phase: 'permission', decision: 'deny' }),
+      diag({ phase: 'session', error: 'Authentication required' }),
+    ]);
+    const result = await subagentChildTranscript(agentDir, sessionKey, index, callId, 'agy') as any;
+    const texts = result.messages.map((m: any) => m.content[0].text);
+    expect(texts[0]).toContain('已拒绝');
+    expect(texts[1]).toContain('Authentication required');
+  });
+
+  it('reports timeout and cancellation without inventing progress', async () => {
+    const { index } = fixture([diag({ phase: 'timeout', timeoutMs: 700 }), diag({ phase: 'cancelled', signal: 'SIGTERM' })]);
+    const result = await subagentChildTranscript(agentDir, sessionKey, index, callId, 'agy') as any;
+    const texts = result.messages.map((m: any) => m.content[0].text);
+    expect(texts[0]).toContain('超时');
+    expect(texts[1]).toContain('取消');
+  });
+
+  it('keeps the original error when no external log exists', async () => {
+    const { index } = fixture();
+    const result = await subagentChildTranscript(agentDir, sessionKey, index, callId, 'agy');
+    expect('error' in result).toBe(true);
+  });
+
+  it('ignores malformed and unknown log entries', async () => {
+    const { index } = fixture(['[agy-acp] not json', diag({ phase: 'mystery' }), diag({ phase: 'update', update: { sessionUpdate: 'plan' } })]);
+    const result = await subagentChildTranscript(agentDir, sessionKey, index, callId, 'agy') as any;
+    expect(result.messages).toEqual([]);
+  });
+
+  it('refuses a log outside the trusted async root', async () => {
+    const { history, childDir } = fixture([diag({ phase: 'done', stopReason: 'end_turn' })]);
+    const outside = path.join(tempBase, 'outside.log');
+    fs.writeFileSync(outside, diag({ phase: 'done', stopReason: 'end_turn' }));
+    fs.rmSync(path.join(childDir, 'external-0.stderr.log'));
+    fs.symlinkSync(outside, path.join(childDir, 'external-0.stderr.log'));
+    const pointer = await childExternalLogPointer(history, [], callId, 'agy', root, Date.now());
+    // The pointer resolves inside the root, but the symlinked target must not be read.
+    expect(pointer).toBe(path.join(childDir, 'external-0.stderr.log'));
+    const index = { subagentHistory: () => history } as any;
+    const result = await subagentChildTranscript(agentDir, sessionKey, index, callId, 'agy');
+    expect('error' in result).toBe(true);
+  });
+});

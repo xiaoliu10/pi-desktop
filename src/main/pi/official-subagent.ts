@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { SessionIndex } from './session-index';
-import { childSessionPointer, readSnapshotJson, STALE_MS, subagentAsyncRoot, workflowSnapshots, type SubagentSnapshot } from './subagent-snapshots';
+import { childExternalLogPointer, childSessionPointer, readSnapshotJson, STALE_MS, subagentAsyncRoot, workflowSnapshots, type SubagentSnapshot } from './subagent-snapshots';
 import { singleAsyncDetails, workflowDetails, workflowId, workflowState } from '../../shared/subagent-workflow';
 import { OMITTED_THINKING_TEXT } from '../../shared/subagent-transcript';
 
@@ -258,9 +258,91 @@ async function readChildSessionTail(agentDir: string, sessionKey: string, index:
   finally { if (handle) await handle.close().catch(() => undefined); }
 }
 
+/**
+ * External-runner children (local Antigravity over ACP) keep no Pi session file.
+ * Project their retained runner log into transcript messages so the panel shows
+ * real progress instead of an empty child. Same read discipline as the session
+ * tail: containment against the trusted async root, no symlinked ancestors,
+ * O_NOFOLLOW, fd identity check and a size cap. Nothing is inferred: only lines
+ * the runner actually wrote are shown.
+ */
+async function readExternalChildLog(agentDir: string, sessionKey: string, index: Pick<SessionIndex, 'subagentHistory'>, callId: string, childId: string): Promise<{ messages: Record<string, unknown>[]; truncated: boolean } | undefined> {
+  if (!/^[a-f0-9]{64}$/.test(sessionKey)) return undefined;
+  let history;
+  try { history = index.subagentHistory(sessionKey); } catch { return undefined; }
+  const persisted = await readPersistedSnapshots(agentDir, sessionKey);
+  const root = subagentAsyncRoot();
+  const file = await childExternalLogPointer(history, persisted, callId, childId, root);
+  if (!file) return undefined;
+  let real: string, trustedRoot: string;
+  try {
+    real = fs.realpathSync(file);
+    trustedRoot = fs.realpathSync(root);
+  } catch { return undefined; }
+  if (!real.startsWith(trustedRoot + path.sep)) return undefined;
+  try {
+    let current = trustedRoot;
+    for (const segment of real.slice(trustedRoot.length + path.sep.length).split(path.sep).filter(Boolean)) {
+      current = path.join(current, segment);
+      if (fs.lstatSync(current).isSymbolicLink()) return undefined;
+    }
+    const pre = fs.statSync(real);
+    if (!pre.isFile() || pre.size > 8 * 1024 * 1024) return undefined;
+    const handle = await fs.promises.open(real, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.ino !== pre.ino || stat.dev !== pre.dev) return undefined;
+      const text = (await handle.readFile()).toString('utf8');
+      const messages: Record<string, unknown>[] = [];
+      for (const line of text.split('\n')) {
+        if (!line.startsWith('[agy-acp] ')) continue;
+        let entry: any;
+        try { entry = JSON.parse(line.slice('[agy-acp] '.length)); } catch { continue; }
+        const rendered = renderAcpLogEntry(entry);
+        if (rendered) messages.push({ role: 'assistant', content: [{ type: 'text', text: rendered }] });
+      }
+      const out = messages.slice(-TRANSCRIPT_MESSAGES);
+      return { messages: out, truncated: messages.length > out.length };
+    } finally { await handle.close(); }
+  } catch { return undefined; }
+}
+
+/** Runner diagnostics → one readable line. Unknown shapes are skipped, never guessed. */
+function renderAcpLogEntry(entry: any): string | undefined {
+  if (!entry || typeof entry !== 'object') return undefined;
+  const phase = boundedStr(entry.phase, 40);
+  if (phase === 'update') {
+    const u = entry.update;
+    if (!u || typeof u !== 'object') return undefined;
+    if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
+      const title = boundedStr(u.title, 200) || boundedStr(u.toolCallId, 80) || 'tool';
+      const status = boundedStr(u.status, 40);
+      return `· ${title}${status ? `（${status}）` : ''}`;
+    }
+    return undefined;
+  }
+  if (phase === 'permission') {
+    const decision = boundedStr(entry.decision, 20);
+    return decision ? `· 权限审批：${decision === 'allow' ? '已允许本次' : decision === 'deny' ? '已拒绝' : '审批不可用，已按拒绝处理'}` : undefined;
+  }
+  if (phase === 'done') return `· 回合结束（${boundedStr(entry.stopReason, 40) || 'unknown'}）`;
+  if (phase === 'timeout') return '· 超时，已取消并准备回退';
+  if (phase === 'cancelled') return '· 已按停止请求取消';
+  if (phase === 'spawn' || phase === 'session' || phase === 'prompt' || phase === 'exit') {
+    const detail = boundedStr(entry.error, 400);
+    return detail ? `· 失败（${phase}）：${detail}` : undefined;
+  }
+  return undefined;
+}
+
 export async function subagentChildTranscript(agentDir: string, sessionKey: string, index: Pick<SessionIndex, 'subagentHistory'>, callId: string, childId: string): Promise<{ messages: Record<string, unknown>[]; truncated: boolean } | { error: string }> {
   const tail = await readChildSessionTail(agentDir, sessionKey, index, callId, childId);
-  if ('error' in tail) return { error: tail.error };
+  if ('error' in tail) {
+    // No Pi session file: an external runner child may still have a retained log.
+    const external = await readExternalChildLog(agentDir, sessionKey, index, callId, childId);
+    if (external) return external;
+    return { error: tail.error };
+  }
   const messages: Record<string, unknown>[] = [];
   let total = 0;
   for (const line of tail.text.split('\n')) {

@@ -644,8 +644,9 @@
 - 权限映射按会话当前访问模式：fullAccess 自动批准；ask 弹桌面审批卡片；autoEdit 只放行工作目录内编辑与只读类，执行命令/目录外/无位置写操作要审批；plan 拒绝写。只选一次性选项，**不代替用户做「始终允许」**。桥不可达/令牌不符/UI 异常一律 fail-closed 拒绝。
 - 停止/超时真正终止 agy 进程树（发 `session/cancel` 后杀子进程）。
 - 回退子代理仍走 pi-subagents 原生 runner，保留其审批、隔离、转录与取消语义（不得用裸 `pi -p` 冒充）。
+- **面板可见性**：external-cli 子代理没有 pi 会话文件，转录必须投影 runner 留存日志（工具步/权限裁决/回合结束/超时/取消/失败原因），不得显示空子会话；投影走与子会话尾读同一读纪律（受信 async 根包含性、拒绝符号链接祖先、`O_NOFOLLOW`、fd 身份校验、体积上限），未知/畸形日志行一律跳过不推测。
 
-**回归**：`tests/agy-acp.test.ts`（路由/权限/失败分类纯函数 21 项）、`tests/agy-acp-runner.test.ts`（假 ACP 进程驱动真实 runner：成功/拒绝/缺 CLI/认证失败/会话错误/回合失败/超时取消/权限允许拒绝/无桥 fail-closed/SIGTERM 取消，11 项）、`tests/agy-routing.test.ts`（随包扩展 7 项）、`tests/agy-service.test.ts`（profile 自愈/不覆盖用户同名 agent/CLI 探测/审批桥 14 项）、`tests/agy-fallback-workflow.test.ts`（四类失败回退 + 正常/停止不回退，9 项）、`tests/agy-settings.browser.cjs`（真实 Chromium：开关默认关/读写对称/未安装提示/保存失败不乐观/审批卡片允许拒绝回桥；反向验证改成乐观更新即红）。
+**回归**：`tests/agy-acp.test.ts`（路由/权限/失败分类纯函数 21 项）、`tests/agy-acp-runner.test.ts`（假 ACP 进程驱动真实 runner：成功/拒绝/缺 CLI/认证失败/会话错误/回合失败/超时取消/权限允许拒绝/无桥 fail-closed/SIGTERM 取消，11 项）、`tests/agy-routing.test.ts`（随包扩展 7 项）、`tests/agy-service.test.ts`（profile 自愈/不覆盖用户同名 agent/CLI 探测/审批桥 14 项）、`tests/agy-fallback-workflow.test.ts`（四类失败回退 + 正常/停止不回退，9 项）、`tests/agy-child-log.test.ts`（面板日志投影：进度/权限/终态/超时取消/无日志保留原错误/畸形跳过/符号链接越界拒读，6 项；反向验证禁用投影 4 红）、`tests/agy-settings.browser.cjs`（真实 Chromium：开关默认关/读写对称/未安装提示/保存失败不乐观/审批卡片允许拒绝回桥；反向验证改成乐观更新即红）。
 
 **状态**：实现完成，单测 + 真实浏览器验证通过；**真实 agy 冒烟待用户自行完成一次 `agy acp --login` 后验收**（本机实测 ACP 静默登录失败、`-p` 可用；Desktop 不代跑登录）。待发版验收。
 

@@ -37,9 +37,10 @@
 
 ## 5. 验证
 
-- 纯函数 21 项、runner 假 ACP 进程 11 项、路由扩展 7 项、主进程服务 14 项、回退 workflow 9 项。
+- 纯函数 21 项、runner 假 ACP 进程 11 项、路由扩展 7 项、主进程服务 14 项、回退 workflow 9 项、面板日志投影 6 项。
+- **面板可见性缺口已补**：external-cli 子代理无 pi 会话文件，原先面板会显示空子会话。新增 `childExternalLogPointer()`（与 `childSessionPointer` 同一包含性/身份/时间校验链）+ `subagentChildTranscript` 的日志投影回退，读纪律一致（受信 async 根、拒符号链接祖先、`O_NOFOLLOW`、fd 身份、8MiB 上限）。反向验证：禁用投影 4 项变红，`cp` 恢复后全绿。
 - 真实 Chromium `tests/agy-settings.browser.cjs`：开关默认关/读写对称/未安装提示/保存失败不乐观/审批卡片允许拒绝回桥；反向验证（改成乐观更新）即红，逐字节恢复后绿。
-- 全量 2175 passed / 21 skipped / 0 failed；两个 tsconfig typecheck 通过。
+- 全量 2190 passed / 21 skipped / 0 failed；两个 tsconfig typecheck 通过。
 - **待补**：真实 agy 冒烟（用户自行 `agy acp --login` 后），验收独立小任务经 agy 完成且面板可见。
 
 ## 6. 已知边界

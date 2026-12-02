@@ -411,3 +411,36 @@ export async function childSessionPointer(history: PiHistory, persisted: Subagen
     return typeof stepFile === 'string' ? stepFile : undefined;
   } catch { return undefined; }
 }
+
+/**
+ * External-runner children (e.g. the local Antigravity ACP runner) have no Pi
+ * session file, so the transcript panel would otherwise show nothing. Resolve
+ * their retained stderr log through the same containment + identity + time
+ * chain as childSessionPointer. The caller must still containment-check the
+ * returned path against the trusted async root before reading it.
+ */
+export async function childExternalLogPointer(history: PiHistory, persisted: SubagentSnapshot[], callId: string, childId: string, root = subagentAsyncRoot(), now = Date.now()): Promise<string | undefined> {
+  if (!workflowId(callId) || !workflowId(childId)) return undefined;
+  const pointer = pointers(history, persisted, callId).window.find(p => p.callId === callId);
+  if (!pointer) return undefined;
+  const d = obj(pointer.details)!;
+  const runId = d.runId;
+  if (!workflowId(runId)) return undefined;
+  const validTime = (s: any) => Number.isFinite(s.startedAt) && Number.isFinite(s.lastUpdate) && s.lastUpdate >= s.startedAt && s.lastUpdate <= now + 60_000 && (!pointer.startedAt || s.startedAt >= pointer.startedAt - 60_000);
+  try {
+    const expectedDir = path.join(root, runId);
+    if (typeof d.asyncDir !== 'string' || path.resolve(d.asyncDir) !== path.resolve(expectedDir) || (d.asyncId !== undefined && d.asyncId !== runId)) return undefined;
+    const status = await readSnapshotJsonCached(root, path.join(expectedDir, 'status.json'));
+    if (status.runId !== runId || status.sessionId !== history.session.path || !validTime(status)) return undefined;
+    if (status.mode !== 'workflow' || status.toolCallId !== callId || !workflowDetails(status, callId)) return undefined;
+    const row = workflowRows(status).find(r => r.childId === childId);
+    if (!row || !workflowId(row.runId)) return undefined;
+    const childDir = path.join(root, row.runId);
+    const s = await readSnapshotJsonCached(root, path.join(childDir, 'status.json'));
+    if (s.runId !== row.runId || s.sessionId !== history.session.path || !workflowId(s.toolCallId) || s.parentWorkflowRunId !== runId || s.workflowKey !== childId || !validTime(s) || s.startedAt < status.startedAt) return undefined;
+    // Only external runners produce these logs; a native Pi child keeps its transcript.
+    const stepIndex = Array.isArray(s.steps) && Number.isInteger(obj(s.steps[0])?.index) ? obj(s.steps[0])!.index : 0;
+    const log = path.join(childDir, `external-${stepIndex}.stderr.log`);
+    return fs.existsSync(log) ? log : undefined;
+  } catch { return undefined; }
+}
