@@ -126,6 +126,11 @@ export interface LocalPiApi extends importSettingsApi {
   automationExport(id:string): Promise<boolean>;
   automationImport(): Promise<import('./automation').SavedWorkflow | null>;
   onAutomationChanged(listener:()=>void): ()=>void;
+  /** 本地 Antigravity CLI 探测结果与当前开关。 */
+  agyStatus(): Promise<{ available: boolean; version?: string; binary?: string; enabled: boolean }>;
+  /** ACP 权限请求卡片：渲染层弹出，用户选择后回桥。 */
+  onAgyApproval(listener:(request:{ id:string; title:string; detail:string; cwd:string })=>void): ()=>void;
+  agyApprovalRespond(id:string, decision:'allow'|'deny'): Promise<boolean>;
   composerSkills(cwd?: string): Promise<import('./settings').EditableResource[]>;
   /** 语音输入：ASR 模型列表读写（apiKey 明文不出主进程）+ 云端转写。 */
   voiceConfig(): Promise<import('./voice').VoiceConfig>;

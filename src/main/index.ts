@@ -2,6 +2,10 @@ import { subagentCapabilityStatus, cleanupSubagents } from './pi/official-subage
 import { startDingTalkRegistration, pollDingTalkRegistration } from './pi/dingtalk-registration';
 import { syncBuiltinSkills, syncBuiltinPrompts } from './pi/builtin-skills';
 import { applyContinuations, continuationChainKeys, loadContinuations } from './pi/session-continuations';
+import { detectAgy } from './pi/agy-service';
+
+/** 待应答的 Antigravity 权限审批：id → 结算函数（模块级，IPC 与桥回调共用）。 */
+const agyApprovals = new Map<string, (decision: 'allow' | 'deny') => void>();
 import { listMemoryFiles, migrateLegacyMemoryFile, moveMemoryFileToProject, memoryAssistStatus, readMemoryFileContent, detectMemoryPlugin, builtinMemoryDir, DEFAULT_MEMORY_SOURCE } from './pi/memory-bridge';
 import { TerminalService } from './pi/terminal-service';
 import { filePreview } from './pi/file-preview';
@@ -427,6 +431,14 @@ function registerIpc() {
     return [...known].map(([p, name]) => ({ path: p, name }));
   };
   handle('memoryAssistStatus', (enabled: unknown, cwd?: unknown) => memoryAssistStatus(host.environment.agentDir, Boolean(enabled), memoryProject(cwd)));
+  // 本地 Antigravity 子代理：探测 CLI + 审批应答（卡片由渲染层弹出）。
+  handle('agyStatus', async () => ({ ...(await detectAgy()), enabled: settings.preferences().agySubagents === true }));
+  handle('agyApprovalRespond', (id: unknown, decision: unknown) => {
+    const settle = agyApprovals.get(String(id));
+    if (!settle) return false;
+    settle(decision === 'allow' ? 'allow' : 'deny');
+    return true;
+  });
   handle('memoryList', (cwd: unknown) => listMemoryFiles(host.environment.agentDir, memoryProject(cwd), knownMemoryProjects()));
   handle('memoryMigrateLegacy', (rel: unknown) => migrateLegacyMemoryFile(host.environment.agentDir, rel, knownMemoryProjects()));
   handle('memoryMoveToProject', (rel: unknown, projectPath: unknown) => moveMemoryFileToProject(host.environment.agentDir, rel, projectPath));
@@ -839,6 +851,17 @@ void app.whenReady().then(async () => {
   host.backend.memoryOptions = () => ({
     enabled: settings.preferences().memoryAssist === true,
     dir: builtinMemoryDir(host.environment.agentDir),
+  });
+  // 本地 Antigravity 子代理：开关现取；权限请求转成桌面审批卡片，用户选择后回桥。
+  host.backend.agyOptions = () => ({
+    enabled: settings.preferences().agySubagents === true,
+    fallbackAgent: 'worker',
+  });
+  host.backend.agyApproval = (request) => new Promise<'allow' | 'deny'>((resolve) => {
+    if (!mainWindow || mainWindow.isDestroyed()) { resolve('deny'); return; }
+    const timer = setTimeout(() => { agyApprovals.delete(request.id); resolve('deny'); }, 120000);
+    agyApprovals.set(request.id, (decision) => { clearTimeout(timer); agyApprovals.delete(request.id); resolve(decision); });
+    mainWindow.webContents.send('local-pi:agy-approval', request);
   });
   automations = new AutomationService(path.join(app.getPath('userData'),'automations.json'),()=>host.backend,()=>host.index,()=>{
     if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('local-pi:automations-changed');

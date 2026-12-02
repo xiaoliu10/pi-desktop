@@ -42,6 +42,8 @@ export interface DesktopPreferences {
   openWithApp?: string;
   /** 自动项目记忆总结与召回（Desktop 记忆衔接层）。 */
   memoryAssist?: boolean;
+  /** 优先把未显式指定 agent 的子代理任务交给本地 Antigravity CLI（ACP）；失败自动回退 Pi 子代理。 */
+  agySubagents?: boolean;
   /** 已从子代理目录清理掉的记录：child id（callId:index，0.1.17 起）与旧版整 callId（≤0.1.16）混存，渲染过滤按 id 与 callId 双匹配（按会话持久化，重装/清偏好后恢复显示）。 */
   subagentDismissed?: Record<string, string[]>;
 }
@@ -67,7 +69,7 @@ export interface SettingsSnapshot {
   /** Desktop 每次连接经 -e 装载的内置扩展（存在的文件）。 */
   loadedExtensions: string[];
 }
-export type DesktopSettingsPatch = Partial<Pick<DesktopPreferences, 'behavior' | 'permission' | 'shortcuts' | 'sessionRenames' | 'sessionAccessModes' | 'autoArchive' | 'archiveRetentionDays' | 'autoDeleteArchived' | 'autoDeleteArchivedDays' | 'defaultThinkingLevel' | 'openWithApp' | 'memoryAssist' | 'subagentDismissed' | 'orchestratorDraftModes'>> & {
+export type DesktopSettingsPatch = Partial<Pick<DesktopPreferences, 'behavior' | 'permission' | 'shortcuts' | 'sessionRenames' | 'sessionAccessModes' | 'autoArchive' | 'archiveRetentionDays' | 'autoDeleteArchived' | 'autoDeleteArchivedDays' | 'defaultThinkingLevel' | 'openWithApp' | 'memoryAssist' | 'agySubagents' | 'subagentDismissed' | 'orchestratorDraftModes'>> & {
   /** null 显式删除配对。 */
   orchestratorPair?: OrchestratorPair | null;
   orchestratorProjectPair?: { cwd: string; pair: OrchestratorPair | null };

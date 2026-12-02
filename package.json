@@ -125,6 +125,10 @@
         "to": "desktop-cache"
       },
       {
+        "from": "extensions/desktop-agy",
+        "to": "desktop-agy"
+      },
+      {
         "from": "extensions/desktop-schedule",
         "to": "desktop-schedule"
       },
