@@ -5,6 +5,23 @@ export interface PiImage { type: 'image'; data: string; mimeType: string }
 export function isGoalSelectionCommand(text: string): boolean {
   return text === '/goal-list' || text === '/goal-focus';
 }
+
+/**
+ * pi-goal-x drafting commands that start their own agent turn via an un-awaited
+ * `pi.sendUserMessage(...)`. The command handler returns before the internal turn's
+ * `agent_start` is emitted, so pi answers the outer prompt with
+ * `disposition: handled` FIRST and the turn events arrive on a later microtask.
+ * Classifying them by command name avoids a renderer event-ordering race: deciding
+ * "own turn started" from whether `agent_start` already arrived leaves the already-sent
+ * command text stuck in the composer whenever `handled` wins the race (the common case).
+ * `/goal-tweak` only starts a turn when it carries an argument; a bare tweak returns early.
+ */
+export function isTurnStartingGoalCommand(text: string): boolean {
+  const match = /^\s*\/(goal|sisyphus|goal-tweak)(?:\s+([\s\S]+))?\s*$/.exec(text);
+  if (!match) return false;
+  if (match[1] === 'goal-tweak') return !!match[2]?.trim();
+  return true;
+}
 export interface AttachmentInput { name: string; bytes: Uint8Array }
 export interface ContextItem { id: string; name: string; path: string; kind: 'file' | 'document' | 'skill' | 'image'; text: string; image?: PiImage }
 /** Full marker contextPrompt appends before the non-image context JSON. */
