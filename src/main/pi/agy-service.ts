@@ -21,18 +21,25 @@ export interface AgyDetection {
   binary?: string;
 }
 
-/** Profile text for the shipped external-cli agent. Exported for tests. */
-export function agyProfileContent(runnerPath: string): string {
-  // The runner carries a `#!/usr/bin/env node` shebang and is made executable at
-  // install time, so it is spawned directly. Naming `process.execPath` here would
-  // bake in the *Electron* binary when Desktop writes the profile, and pi-subagents
-  // validates `args` as an array of strings -- both were caught by a real launch.
+
+/** Quote a path as a YAML double-quoted scalar when it needs it (spaces on Windows
+ *  "Program Files" or a spaced macOS .app). Plain scalars stay unquoted. */
+function yamlPath(value: string): string {
+  return /[\s:#"\[\]{}]/.test(value) ? `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : value;
+}
+
+/** Profile text for the shipped external-cli agent. Exported for tests.
+ *  `nodePath` is the platform-correct runtime node Desktop already uses to launch pi
+ *  (node.exe on Windows). The runner is passed as a string-array arg so the profile
+ *  works on Windows, where a .cjs cannot be spawned by path (no shebang/exec-bit). */
+export function agyProfileContent(runnerPath: string, nodePath: string): string {
   return `---
 name: ${AGY_AGENT_NAME}
 description: Local Antigravity CLI over ACP, with Desktop approval and a Pi fallback
 runner:
   type: external-cli
-  command: ${runnerPath}
+  command: ${yamlPath(nodePath)}
+  args: [${yamlPath(runnerPath)}]
   promptDelivery: stdin
 async: true
 systemPromptMode: replace
@@ -51,10 +58,10 @@ needs approval. Report what you changed and how you verified it.
  * name is left alone unless it still carries our marker, so Desktop never
  * overwrites someone else's agent definition.
  */
-export function ensureAgyProfile(agentDir: string, runnerPath: string): { written: boolean; skipped?: 'foreign' } {
+export function ensureAgyProfile(agentDir: string, runnerPath: string, nodePath: string): { written: boolean; skipped?: 'foreign' } {
   const dir = path.join(agentDir, 'agents');
   const file = path.join(dir, `${AGY_AGENT_NAME}.md`);
-  const next = agyProfileContent(runnerPath);
+  const next = agyProfileContent(runnerPath, nodePath);
   try {
     const current = fs.readFileSync(file, 'utf8');
     if (current === next) return { written: false };

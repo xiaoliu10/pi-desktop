@@ -7,11 +7,11 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ### English
 
-- Optionally hand independent subagent work to the Antigravity CLI on your own machine. Turn on Settings → Subagents → "Prefer local Antigravity subagents" and any delegation that does not name a specific agent runs through the official ACP interface first. If the CLI is missing, fails to start, exits non-zero or times out, the same task is re-run by a normal Pi subagent and the result says so. A finished answer is kept as-is, and a run you stopped is never retried. Agents you name explicitly (such as code-reviewer) always keep their own path. Permission requests follow the session's access mode: full access approves, ask shows a desktop approval card, and auto-edit only lets in-workspace edits through without asking. Sign-in stays entirely with the CLI — Desktop never starts a login, reads credentials or pools accounts.
+- Optionally hand independent subagent work to the Antigravity CLI on your own machine. Turn on Settings → Subagents → "Prefer local Antigravity subagents" and any delegation that does not name a specific agent runs through the official ACP interface first. If the CLI is missing, fails to start, exits non-zero or times out, the same task is re-run by a normal Pi subagent and the result says so. A finished answer is kept as-is, and a run you stopped is never retried. Agents you name explicitly (such as code-reviewer) always keep their own path. Permission requests follow the session's access mode: full access approves, ask shows a desktop approval card, and auto-edit only lets in-workspace edits through without asking. Sign-in stays entirely with the CLI — Desktop never starts a login, reads credentials or pools accounts. The runner starts through Desktop's bundled node (node.exe on Windows) with the script as an argument, so it works without a node on PATH or an executable .cjs and survives spaces in the install path.
 
 ### 中文
 
-- 可以把独立的子代理工作交给你本机的 Antigravity CLI。打开「设置 → 子代理 → 优先使用本机 Antigravity 子代理」后，没有点名具体 agent 的委托会先走官方 ACP 接口。CLI 缺失、启动失败、非零退出或超时时，同一任务会由普通 Pi 子代理重跑，并在结果里说明已回退。已完成的答案原样保留，你主动停止的任务不会重试。显式点名的 agent（如 code-reviewer）始终走原路径。权限请求按会话访问模式处理：完全访问直接批准，变更前确认弹桌面审批卡片，自动编辑只放行工作目录内的编辑。登录完全由 CLI 自己管理——Desktop 不发起登录、不读取凭据、不做账号池。
+- 可以把独立的子代理工作交给你本机的 Antigravity CLI。打开「设置 → 子代理 → 优先使用本机 Antigravity 子代理」后，没有点名具体 agent 的委托会先走官方 ACP 接口。CLI 缺失、启动失败、非零退出或超时时，同一任务会由普通 Pi 子代理重跑，并在结果里说明已回退。已完成的答案原样保留，你主动停止的任务不会重试。显式点名的 agent（如 code-reviewer）始终走原路径。权限请求按会话访问模式处理：完全访问直接批准，变更前确认弹桌面审批卡片，自动编辑只放行工作目录内的编辑。登录完全由 CLI 自己管理——Desktop 不发起登录、不读取凭据、不做账号池。runner 改用 Desktop 自带的 node（Windows 下为 node.exe）加脚本参数启动，不依赖 PATH 上的 node 或 .cjs 可执行位，安装路径含空格也能正常运行。
 
 ## [0.1.62] - 2026-12-02
 

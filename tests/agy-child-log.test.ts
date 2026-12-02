@@ -7,6 +7,8 @@ import path from 'node:path';
 import { subagentChildTranscript } from '../src/main/pi/official-subagent';
 import { childExternalLogPointer } from '../src/main/pi/subagent-snapshots';
 import type { PiHistory } from '../src/main/pi/session-index';
+import { fileURLToPath } from 'node:url';
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 function makeHistory(sessionPath: string, branch: any[] = []): PiHistory {
   return { session: { path: sessionPath }, branch, entries: branch } as unknown as PiHistory;
@@ -131,6 +133,40 @@ describe('external runner child log projection', () => {
     const { index } = fixture(['[agy-acp] not json', diag({ phase: 'mystery' }), diag({ phase: 'update', update: { sessionUpdate: 'plan' } })]);
     const result = await subagentChildTranscript(agentDir, sessionKey, index, callId, 'agy') as any;
     expect(result.messages).toEqual([]);
+  });
+
+  it('projects diagnostics produced by a real runner process, not only hand-written lines', async () => {
+    // 真实跑一遍 runner（假 agy success 模式），把它的真实 stderr 落盘成 external 日志，
+    // 再走投影：证明 runner 的 diag() 输出格式与面板解析契约端到端一致。
+    const { spawn } = await import('node:child_process');
+    const runnerPath = path.resolve(here, '..', 'extensions', 'desktop-agy', 'acp-runner.cjs');
+    const fakeAgent = path.resolve(here, 'fixtures', 'fake-acp-agent.cjs');
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-realpipe-'));
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-realbin-'));
+    const shim = path.join(binDir, 'agy');
+    fs.writeFileSync(shim, `#!/bin/sh\nexec env FAKE_ACP_MODE=success "${process.execPath}" "${fakeAgent}" "$@"\n`, { mode: 0o755 });
+    const stderr = await new Promise<string>((resolve, reject) => {
+      const child = spawn(process.execPath, [runnerPath], {
+        cwd: work,
+        env: { PATH: '/usr/bin:/bin', PI_DESKTOP_AGY_BIN: shim, PI_DESKTOP_AGY_TIMEOUT_MS: '20000' },
+        stdio: ['pipe', 'ignore', 'pipe'],
+      });
+      let out = '';
+      child.stderr.on('data', c => { out += c.toString(); });
+      child.on('error', reject);
+      child.on('exit', () => resolve(out));
+      child.stdin.end('create out.txt');
+    });
+    expect(stderr).toContain('[agy-acp]');
+    const { index, childDir } = fixture();
+    fs.writeFileSync(path.join(childDir, 'external-0.stderr.log'), stderr);
+    const result = await subagentChildTranscript(agentDir, sessionKey, index, callId, 'agy') as any;
+    const texts = result.messages.map((m: any) => m.content[0].text);
+    // 真实 runner 至少产出工具进度与回合结束两个可投影阶段。
+    expect(texts.some((t: string) => t.includes('completed'))).toBe(true);
+    expect(texts.some((t: string) => t.includes('回合结束'))).toBe(true);
+    fs.rmSync(work, { recursive: true, force: true });
+    fs.rmSync(binDir, { recursive: true, force: true });
   });
 
   it('refuses a log outside the trusted async root', async () => {

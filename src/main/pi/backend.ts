@@ -474,7 +474,10 @@ export class PiBackend {
       const runnerPath = path.join(agyDir, 'acp-runner.cjs');
       const workflowPath = path.join(agyDir, 'fallback-workflow.js');
       try {
-        ensureAgyProfile(this.env.agentDir, runnerPath);
+        // 用 Desktop 自带的 runtime node 启动 runner（Windows 下是 node.exe），
+        // 不能让 .cjs 靠 shebang 直接 spawn——Windows 无 shebang/可执行位语义，
+        // 且用户机器 PATH 上可能没有外部 node。
+        ensureAgyProfile(this.env.agentDir, runnerPath, this.env.executable!);
         const bridge = await this.ensureAgyBridge();
         env.PI_DESKTOP_AGY_ENABLED = '1';
         env.PI_DESKTOP_AGY_SCRIPT = workflowPath;
