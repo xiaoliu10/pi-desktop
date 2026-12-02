@@ -22,6 +22,20 @@ it('dispatches a hidden continuation, not the original user input, once per fail
   expect(branch).toEqual(before);
   expect(() => dispatch()).toThrow('already dispatched');
 });
+it('handoff dedupe includes the handoff reason: same task/role/revision but a new reason dispatches again', () => {
+  const { pi, commands, ctx } = setup();
+  const base = { sessionFile: '/tmp/session.jsonl', taskId: 'T', role: 'planner', planRevision: 3, content: 'c' };
+  const handoff = (patch: Record<string, unknown>) =>
+    commands['desktop-retry-generation-a-handoff'].handler(JSON.stringify({ ...base, ...patch }), ctx);
+  handoff({ reason: 'executor-done' });
+  // 接管 handoff 与上一轮复核同 taskId/role/revision，但原因不同，不得被旧去重键吞掉。
+  expect(() => handoff({ reason: 'planner-takeover' })).not.toThrow();
+  expect(pi.sendMessage).toHaveBeenCalledTimes(2);
+  expect(pi.sendMessage.mock.calls[1][0].details.reason).toBe('planner-takeover');
+  // 完全相同的 handoff 仍然只派发一次（幂等不放松）。
+  expect(() => handoff({ reason: 'planner-takeover' })).toThrow('already dispatched');
+});
+
 it('rejects stale generations, sessions, entries and group numbers without side effects', () => {
   const { pi, dispatch } = setup();
   for (const patch of [{ generation: 'old' }, { sessionFile: '/other' }, { entryId: 'tool' }, { group: 11 }, { group: 1 }]) expect(() => dispatch(patch)).toThrow();

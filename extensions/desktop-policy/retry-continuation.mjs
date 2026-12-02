@@ -38,11 +38,13 @@ export default function retryContinuation(pi) {
       const { sessionFile: file, taskId, role, planRevision, content } = payload;
       if (!live || file !== sessionFile || ctx.sessionManager.getSessionFile() !== file || !ctx.isIdle() || ctx.hasPendingMessages()) throw new Error('Stale Desktop handoff');
       if (typeof taskId !== 'string' || !['planner', 'executor'].includes(role) || !Number.isSafeInteger(planRevision) || typeof content !== 'string') throw new Error('Invalid Desktop handoff');
-      const id = JSON.stringify([taskId, role, planRevision]);
+      // 去重键必须含 reason：返工耗尽后的 planner-takeover 与上一轮 executor-done
+      // 同 taskId/role/planRevision，只按三元组会被旧键吞掉，接管回合永不派发（实测卡死）。
+      const id = JSON.stringify([taskId, role, planRevision, typeof payload.reason === 'string' ? payload.reason : '']);
       if (consumed.has(id)) throw new Error('Desktop handoff already dispatched');
       consumed.add(id);
       pi.sendMessage({ customType: 'desktop-orchestrator-continue', display: false, content,
-        details: { taskId, role, planRevision } }, { triggerTurn: true });
+        details: { taskId, role, planRevision, ...(typeof payload.reason === 'string' ? { reason: payload.reason } : {}) } }, { triggerTurn: true });
     },
   });
   pi.registerCommand(command, {

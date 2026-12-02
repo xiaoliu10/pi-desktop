@@ -6,7 +6,10 @@
  *
  *   规划 A ──纯问答──────────→ 完成
  *   规划 A ──交付计划──→ 执行 B ──完成──→ 复核 A ──计划未变──→ 完成
- *                                           └─计划修订──→ 执行 B（最多 reworkLimit 次）
+ *                                           ├─计划修订──→ 执行 B（最多 reworkLimit 次）
+ *                                           └─返工耗尽──→ 规划者接管执行（diagnosing）
+ *                                                ├─不再改清单──→ 完成
+ *                                                └─持续停滞──→ blocked（护栏）
  *
  * 阶段推进只依据 pi 事件（结算、工具调用），不新增扩展工具：
  * - 规划者在本回合调用 desktop_update_plan 写下清单 = 「有实施工作」，清单即计划；
@@ -33,8 +36,9 @@ export type OrchestratorPhase =
   | 'planning'      // 规划者 A 正在处理用户输入（首回合）
   | 'executing'     // 执行者 B 正在按计划执行
   | 'reviewing'     // 规划者 A 只读复核执行结果
-  | 'done'          // 任务完成（纯问答 / 复核通过）
-  | 'blocked'       // 返工次数耗尽，等待用户决定
+  | 'diagnosing'    // 返工耗尽后规划者（决策模型）亲自接管执行
+  | 'done'          // 任务完成（纯问答 / 复核通过 / 接管收口）
+  | 'blocked'       // 接管也停滞（护栏），等待用户决定
   | 'cancelled';    // 用户停止
 
 /** 一次交接的可见记录（任务时间线上的一次角色切换）。 */
@@ -45,7 +49,7 @@ export interface OrchestratorHandoff {
   from: OrchestratorRole | 'user';
   to: OrchestratorRole;
   at: number;
-  reason: 'plan-written' | 'executor-done' | 'plan-revised' | 'plan-unchanged' | 'no-plan' | 'rework-exhausted' | 'cancelled';
+  reason: 'plan-written' | 'executor-done' | 'plan-revised' | 'plan-unchanged' | 'no-plan' | 'rework-exhausted' | 'planner-takeover' | 'takeover-accepted' | 'takeover-stalled' | 'cancelled';
   /** 本次交接时计划清单的版本号（规划者每写一次清单 +1）。 */
   planRevision: number;
 }
@@ -58,6 +62,8 @@ export interface OrchestratorTask {
   activeRole: OrchestratorRole;
   planRevision: number;
   reworks: number;
+  /** 接管（diagnosing）阶段已用的自我修订次数；护栏 ORCHESTRATOR_TAKEOVER_STALL_LIMIT。 */
+  takeoverTurns?: number;
   handoffs: OrchestratorHandoff[];
   startedAt: number;
   endedAt?: number;

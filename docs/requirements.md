@@ -271,6 +271,22 @@
 
 ---
 
+### R-plan-05　返工耗尽后决策模型接管，目标未达成不停摆
+
+**需求**：当规划者在复核阶段连续修订计划、返工次数达到 `reworkLimit` 后，任务不再以 `blocked` 终态停摆，而是进入 `diagnosing` 阶段：决策模型（规划者）保留同一模型、切回用户批准的执行权限，亲自完成剩余项。参考 Antigravity `/goal`「目标未验证完成前不允许提前结束」的不中断语义，但不引入新模型、不自动放行。
+
+**验收**：
+- 耗尽时的交接原因为 `planner-takeover`，阶段为 `diagnosing`、`activeRole` 仍是 `planner`；时间线显示「规划者接管 · 亲自执行」。
+- 接管回合具备执行权限（与执行者同档，写工具可用），不再经过计划审批门；收口后恢复用户原始访问模式。
+- 规划者在接管回合停止改写任务清单（`planToolCalls=0`）视为亲自完成，以 `takeover-accepted` 收口为 `done`。
+- 护栏：接管后仍持续改写清单达 `ORCHESTRATOR_TAKEOVER_STALL_LIMIT`（3）次，判定决策模型自身停滞，以 `takeover-stalled` 转 `blocked` 并说明原因；不会无限烧钱循环。
+- 用户停止优先于任何接管续跑（既有 `cancel` 不变）；新用户发送会取消未完成的接管任务。
+- 角色交接去重键含 `reason`：接管 handoff 与上一轮 `executor-done` 同 taskId/role/planRevision 时仍各自派发一次，不被旧去重键吞掉。
+
+**状态**：满足（本地）。**上游依赖**：pi `set_model`、custom message（`desktop-orchestrator-continue`）。**回归触发**：改 `src/main/pi/orchestrator.ts` 的 `onSettled/recordTakeoverTurn`、`backend.ts` 的 `advanceOrchestrator`、`extensions/desktop-policy/retry-continuation.mjs` 的 handoff 去重；见 tests/orchestrator-machine.test.ts、orchestrator-integration.test.ts、orchestrator-timeline.{test.ts,browser.cjs}、retry-continuation.test.ts。
+
+---
+
 ### R-plan-03　离开计划模式后恢复工具注册表
 
 **需求**：plan 冷启动收窄的工具集，在同一进程切回执行权限后必须恢复；执行者要能写文件，不能靠重启进程。

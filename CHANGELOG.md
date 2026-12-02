@@ -5,6 +5,18 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ## [Unreleased]
 
+### English
+
+- When the Orchestrator planner keeps revising the plan and the rework limit is reached, the task no longer stops in a blocked state. The planner (decision model) keeps its model, regains the execution permission you granted, and completes the remaining work itself (a new "takeover" phase). It finishes once it stops rewriting the checklist; the role timeline shows "Planner takeover · hands-on".
+- A loop guard prevents runaway cost: if the planner keeps rewriting the checklist for three takeover turns, the task ends as blocked with an explicit "takeover stalled" reason instead of looping forever. Stop still wins immediately, and a new message cancels an unfinished takeover.
+- Fixed a handoff de-duplication bug where the planner takeover could be silently swallowed because it shared the task/role/revision triple with the preceding review handoff; the de-duplication key now includes the handoff reason.
+
+### 中文
+
+- Orchestrator 规划者在复核阶段反复修订计划、达到返工上限后，任务不再以「已阻塞」终态停摆：规划者（决策模型）保留原模型、切回你批准的执行权限，亲自完成剩余项（新增「接管」阶段）。它停止改写任务清单即视为完成，角色时间线显示「规划者接管 · 亲自执行」。
+- 新增循环护栏：规划者接管后若仍持续改写清单达 3 个回合，任务以明确的「接管停滞」原因转阻塞，而不是无限循环烧钱。停止仍立即生效，发送新消息会取消未完成的接管。
+- 修复一个交接去重缺陷：接管 handoff 与上一轮复核 handoff 的任务/角色/版本三元组相同，会被旧去重键静默吞掉；去重键现在包含交接原因。
+
 ## [0.1.61] - 2026-11-29
 
 ### English

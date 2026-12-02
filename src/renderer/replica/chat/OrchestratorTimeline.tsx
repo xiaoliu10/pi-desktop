@@ -5,8 +5,10 @@ import { buildOrchestratorTimeline } from './orchestrator-timeline';
 
 const phaseLabels: Record<OrchestratorPhase, readonly [string, string]> = {
   planning: ['规划者 · 规划', 'Planner · Planning'], executing: ['执行者 · 执行', 'Executor · Execution'],
-  reviewing: ['规划者 · 复核', 'Planner · Review'], done: ['已完成', 'Completed'],
-  cancelled: ['已停止', 'Stopped'], blocked: ['已阻塞 · 返工次数已用尽', 'Blocked · Rework limit reached'],
+  reviewing: ['规划者 · 复核', 'Planner · Review'],
+  diagnosing: ['规划者接管 · 亲自执行', 'Planner takeover · hands-on'],
+  done: ['已完成', 'Completed'],
+  cancelled: ['已停止', 'Stopped'], blocked: ['已阻塞 · 接管也停滞', 'Blocked · Takeover stalled'],
 };
 
 export function OrchestratorTimeline({ messages, live, zh }: { messages: ChatMessage[]; live?: OrchestratorTask; zh: boolean }) {
