@@ -12,32 +12,6 @@ import type { AccessMode } from './access-mode';
 /** Desktop 安装的 agent profile 名（runner.type=external-cli，命令指向 ACP runner）。 */
 export const AGY_AGENT_NAME = 'agy-headless';
 
-export type AgyFailureReason = 'unavailable' | 'startup_failed' | 'nonzero_exit' | 'timeout';
-
-export interface RouteInput {
-  enabled: boolean;
-  /** subagent 调用的 agent 参数；空白视为未显式指定。 */
-  agent?: string;
-  accessMode: AccessMode;
-}
-
-export interface RouteDecision {
-  route: boolean;
-  reason?: 'disabled' | 'explicit-agent' | 'access-mode';
-}
-
-/**
- * 确定性路由：只有「开关打开 + 未显式指定 agent + 非 plan」才改走 agy。
- * 显式点名的 agent（含 worker/delegate 这类通用角色）一律尊重原选择。
- * ask/autoEdit 也路由——ACP 能把权限请求弹回 Desktop 审批。
- */
-export function routeSubagentToAgy(input: RouteInput): RouteDecision {
-  if (!input.enabled) return { route: false, reason: 'disabled' };
-  if (input.accessMode === 'plan') return { route: false, reason: 'access-mode' };
-  if (input.agent?.trim()) return { route: false, reason: 'explicit-agent' };
-  return { route: true };
-}
-
 export interface AcpPermissionRequest {
   toolCall?: {
     kind?: string;
@@ -83,74 +57,3 @@ export function decideAcpPermission(input: {
   return { decision: allInside ? 'allow' : 'ask' };
 }
 
-export interface AcpPermissionOption {
-  optionId: string;
-  kind: string;
-}
-
-/** 只选一次性选项：绝不代替用户做「始终允许」这类持久授权。 */
-export function selectPermissionOption(
-  options: ReadonlyArray<AcpPermissionOption>,
-  decision: 'allow' | 'deny',
-): string | undefined {
-  const wanted = decision === 'allow' ? 'allow_once' : 'reject_once';
-  return options.find(o => o.kind === wanted)?.optionId;
-}
-
-export interface AcpFailureInput {
-  phase: 'spawn' | 'initialize' | 'session' | 'prompt' | 'timeout' | 'cancelled' | 'done';
-  errorCode?: string | number;
-  errorMessage?: string;
-  stopReason?: string;
-}
-
-const AUTH_PATTERN = /auth|unauthori[sz]ed|credential|login|sign.?in/i;
-
-/**
- * 失败四分类；undefined 表示正常结束（含模型拒绝内容、达到 token 上限、用户取消），
- * 这些都不触发回退。认证失败归为 unavailable：Desktop 不发起登录。
- */
-export function classifyAcpFailure(input: AcpFailureInput): AgyFailureReason | undefined {
-  if (input.phase === 'cancelled') return undefined;
-  if (input.phase === 'timeout') return 'timeout';
-  if (input.phase === 'done') {
-    return input.stopReason === 'cancelled' ? undefined : undefined;
-  }
-  if (input.phase === 'spawn') return 'unavailable';
-  if (input.phase === 'prompt') return 'nonzero_exit';
-  const message = input.errorMessage ?? '';
-  if (AUTH_PATTERN.test(message)) return 'unavailable';
-  return 'startup_failed';
-}
-
-export type AcpProgress =
-  | { kind: 'text'; text: string }
-  | { kind: 'tool'; toolCallId?: string; title?: string; toolKind?: string; status?: string };
-
-/** 防御式解析 ACP session/update 通知；未知形态返回 undefined，不抛错。 */
-export function parseAcpNotification(message: unknown): AcpProgress | undefined {
-  if (!message || typeof message !== 'object') return undefined;
-  const msg = message as Record<string, unknown>;
-  if (msg.method !== 'session/update') return undefined;
-  const params = msg.params as Record<string, unknown> | undefined;
-  const update = params?.update as Record<string, unknown> | undefined;
-  if (!update || typeof update !== 'object') return undefined;
-  const type = update.sessionUpdate;
-  if (type === 'agent_message_chunk' || type === 'agent_thought_chunk') {
-    const content = update.content as Record<string, unknown> | undefined;
-    if (content?.type === 'text' && typeof content.text === 'string') {
-      return { kind: 'text', text: content.text };
-    }
-    return undefined;
-  }
-  if (type === 'tool_call' || type === 'tool_call_update') {
-    return {
-      kind: 'tool',
-      toolCallId: typeof update.toolCallId === 'string' ? update.toolCallId : undefined,
-      title: typeof update.title === 'string' ? update.title : undefined,
-      toolKind: typeof update.kind === 'string' ? update.kind : undefined,
-      status: typeof update.status === 'string' ? update.status : undefined,
-    };
-  }
-  return undefined;
-}

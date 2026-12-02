@@ -14,12 +14,20 @@ for (const key of ['cwd', 'model', 'worktree', 'timeoutMs', 'artifacts']) {
   if (args[key] !== undefined) passthrough[key] = args[key];
 }
 
-const attempt = await runs.run('agy', {
-  label: 'Antigravity 子代理',
-  agent: args.agyAgent,
-  task: args.task,
-  ...passthrough,
-});
+// A launch-time rejection (profile missing, invalid, or the runtime refusing
+// to start the child) is infrastructure failure, not a user decision: it must
+// fall back the same way a failed run does, instead of losing the delegation.
+let attempt;
+try {
+  attempt = await runs.run('agy', {
+    label: 'Antigravity 子代理',
+    agent: args.agyAgent,
+    task: args.task,
+    ...passthrough,
+  });
+} catch (error) {
+  attempt = { ok: false, output: '', error: String((error && error.message) || error) };
+}
 
 if (attempt.ok || attempt.stopped || attempt.interrupted) return attempt;
 

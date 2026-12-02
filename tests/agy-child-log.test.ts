@@ -109,6 +109,18 @@ describe('external runner child log projection', () => {
     expect(texts[1]).toContain('取消');
   });
 
+  it('explains a missing approval bridge as a fallback-bound failure', async () => {
+    const { index } = fixture([
+      diag({ phase: 'permission', decision: 'unavailable', toolCallId: 't9' }),
+      diag({ phase: 'permission-bridge-unavailable' }),
+    ]);
+    const result = await subagentChildTranscript(agentDir, sessionKey, index, 'call-agy1', 'agy') as any;
+    const texts = result.messages.map((m: any) => m.content[0].text);
+    expect(texts[0]).toContain('审批不可用，已按拒绝处理');
+    expect(texts[1]).toContain('审批桥不可用');
+    expect(texts[1]).toContain('回退');
+  });
+
   it('keeps the original error when no external log exists', async () => {
     const { index } = fixture();
     const result = await subagentChildTranscript(agentDir, sessionKey, index, callId, 'agy');

@@ -130,17 +130,24 @@ async function main() {
       void (async () => {
         const answer = await askDesktop('permission', { request: msg.params });
         const options = msg.params?.options ?? [];
-        // Only an explicit allow from Desktop grants access. A missing bridge,
-        // a timeout or an unknown answer all fail closed to a single-shot reject.
+        // Only an explicit allow from Desktop grants access. An explicit deny is
+        // the user's decision: reject this call and keep going. A missing
+        // bridge, a timeout or an unknown answer is infrastructure failure --
+        // fail closed AND report it, so the caller re-runs the task on a Pi
+        // child instead of surfacing a silently empty answer.
         const decision = answer?.decision === 'allow' ? 'allow' : answer?.decision === 'deny' ? 'deny' : 'unavailable';
+        diag({ phase: 'permission', decision, toolCallId: msg.params?.toolCall?.toolCallId });
+        if (decision === 'unavailable') {
+          reply(msg.id, { outcome: { outcome: 'cancelled' } });
+          finish(EXIT.startup, { phase: 'permission-bridge-unavailable' });
+          return;
+        }
         const wanted = decision === 'allow' ? 'allow_once' : 'reject_once';
         const option = options.find((o) => o.kind === wanted);
         if (!option) {
-          diag({ phase: 'permission', decision, toolCallId: msg.params?.toolCall?.toolCallId });
           reply(msg.id, { outcome: { outcome: 'cancelled' } });
           return;
         }
-        diag({ phase: 'permission', decision, toolCallId: msg.params?.toolCall?.toolCallId });
         reply(msg.id, { outcome: { outcome: 'selected', optionId: option.optionId } });
       })();
       return;

@@ -37,7 +37,7 @@ interface Bridge {
   decide: (request: Record<string, unknown>) => { decision: string } | undefined;
 }
 
-function startBridge(decide: Bridge['decide']): Bridge {
+async function startBridge(decide: Bridge['decide']): Promise<Bridge> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-bridge-'));
   const socketPath = path.join(dir, 'bridge.sock');
   const requests: Array<Record<string, unknown>> = [];
@@ -53,8 +53,13 @@ function startBridge(decide: Bridge['decide']): Bridge {
       socket.end(`${JSON.stringify(answer ?? {})}\n`);
     });
   });
-  server.listen(socketPath);
   cleanups.push(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  // Wait until the socket actually accepts connections: an un-awaited listen()
+  // makes the runner's connect fail and the run looks infrastructure-broken.
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(socketPath, () => resolve());
+  });
   return { socketPath, requests, decide };
 }
 
@@ -95,7 +100,10 @@ function runRunner(opts: {
 const diagnostics = (stderr: string): Array<Record<string, unknown>> =>
   stderr.split('\n').filter(l => l.startsWith('[agy-acp] ')).map(l => JSON.parse(l.slice('[agy-acp] '.length)));
 
-describe('acp runner', () => {
+// Every case spawns a real runner + a real fake-ACP child, so wall time is
+// dominated by process startup. The 5s default is not enough on a loaded box
+// and produced flaky timeouts; raise it without touching any assertion.
+describe('acp runner', { timeout: 30_000, hookTimeout: 30_000 }, () => {
   it('returns the agent answer on stdout and keeps progress on stderr', async () => {
     const cwd = workspace();
     const r = await runRunner({ cwd, bin: fakeBinary(cwd, 'success') });
@@ -163,7 +171,7 @@ describe('acp runner', () => {
 
   it('forwards permission requests to Desktop and honours an allow answer', async () => {
     const cwd = workspace();
-    const bridge = startBridge(() => ({ decision: 'allow' }));
+    const bridge = await startBridge(() => ({ decision: 'allow' }));
     const r = await runRunner({ cwd, bin: fakeBinary(cwd, 'permission'), bridge });
     expect(r.code).toBe(0);
     expect(bridge.requests).toHaveLength(1);
@@ -174,18 +182,33 @@ describe('acp runner', () => {
 
   it('honours a deny answer and never writes the file', async () => {
     const cwd = workspace();
-    const bridge = startBridge(() => ({ decision: 'deny' }));
+    const bridge = await startBridge(() => ({ decision: 'deny' }));
     const r = await runRunner({ cwd, bin: fakeBinary(cwd, 'permission'), bridge });
     expect(r.code).toBe(0);
     expect(fs.existsSync(path.join(cwd, 'out.txt'))).toBe(false);
     expect(diagnostics(r.stderr).find(d => d.phase === 'permission')?.decision).toBe('deny');
   });
 
-  it('fails closed when no approval bridge is reachable', async () => {
+  it('fails the run when no approval bridge is reachable, so the caller can fall back', async () => {
     const cwd = workspace();
     const r = await runRunner({ cwd, bin: fakeBinary(cwd, 'permission') });
+    // Never widen access without Desktop: the write must not happen.
     expect(fs.existsSync(path.join(cwd, 'out.txt'))).toBe(false);
-    expect(diagnostics(r.stderr).find(d => d.phase === 'permission')?.decision).toBe('unavailable');
+    const entries = diagnostics(r.stderr);
+    expect(entries.find(d => d.phase === 'permission')?.decision).toBe('unavailable');
+    // A missing bridge is infrastructure failure, not a normal completion:
+    // report it as a failure so the workflow re-runs the task on a Pi child.
+    expect(r.code).not.toBe(0);
+    expect(entries.some(d => d.phase === 'permission-bridge-unavailable')).toBe(true);
+    expect(r.stdout.trim()).toBe('');
+  });
+
+  it('keeps an explicit user denial as a normal completion (no fallback)', async () => {
+    const cwd = workspace();
+    const bridge = await startBridge(() => ({ decision: 'deny' }));
+    const r = await runRunner({ cwd, bin: fakeBinary(cwd, 'permission'), bridge });
+    expect(r.code).toBe(0);
+    expect(fs.existsSync(path.join(cwd, 'out.txt'))).toBe(false);
   });
 
   it('cancels the agent session when the runner is stopped', async () => {

@@ -57,6 +57,26 @@ describe('agy fallback workflow', () => {
     }
   });
 
+  it('falls back when the agy launch rejects instead of returning a result', async () => {
+    // A missing/invalid agent profile throws out of runs.run rather than
+    // resolving ok:false, and previously killed the whole delegation.
+    const calls: Array<{ key: string; params: Record<string, unknown> }> = [];
+    const runs = {
+      run: async (key: string, params: Record<string, unknown>) => {
+        calls.push({ key, params });
+        if (key === 'agy') throw new TypeError("Agent 'agy-headless' external-cli runner args must be an array of strings.");
+        return { ok: true, output: 'pi finished after a launch failure' };
+      },
+    };
+    const args = { task: 'do the thing', agyAgent: 'agy-headless', fallbackAgent: 'worker' };
+    const script = fs.readFileSync(path.resolve(here, '..', 'extensions', 'desktop-agy', 'fallback-workflow.js'), 'utf8');
+    const result = await new Function('runs', 'args', `return (async () => { ${script} })();`)(runs, args);
+    expect(calls.map(c => c.key)).toEqual(['agy', 'pi']);
+    expect(result.output).toContain('已回退到 Pi 子代理');
+    expect(result.output).toContain('must be an array of strings');
+    expect(result.output).toContain('pi finished after a launch failure');
+  });
+
   it('passes the same launch options to both children', async () => {
     const { calls } = await runWorkflow({ ok: false, output: '', error: 'boom' });
     expect(calls[0].params.cwd).toBe('/w');

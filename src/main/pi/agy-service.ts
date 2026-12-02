@@ -23,13 +23,16 @@ export interface AgyDetection {
 
 /** Profile text for the shipped external-cli agent. Exported for tests. */
 export function agyProfileContent(runnerPath: string): string {
+  // The runner carries a `#!/usr/bin/env node` shebang and is made executable at
+  // install time, so it is spawned directly. Naming `process.execPath` here would
+  // bake in the *Electron* binary when Desktop writes the profile, and pi-subagents
+  // validates `args` as an array of strings -- both were caught by a real launch.
   return `---
 name: ${AGY_AGENT_NAME}
 description: Local Antigravity CLI over ACP, with Desktop approval and a Pi fallback
 runner:
   type: external-cli
-  command: ${process.execPath}
-  args: ${JSON.stringify(runnerPath)}
+  command: ${runnerPath}
   promptDelivery: stdin
 async: true
 systemPromptMode: replace
@@ -59,6 +62,8 @@ export function ensureAgyProfile(agentDir: string, runnerPath: string): { writte
   } catch { /* missing: install below */ }
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(file, next, 'utf8');
+  // The runner is spawned by path, so it must be executable in this location.
+  try { fs.chmodSync(runnerPath, 0o755); } catch { /* packaged read-only resource */ }
   return { written: true };
 }
 

@@ -327,6 +327,7 @@ function renderAcpLogEntry(entry: any): string | undefined {
   }
   if (phase === 'done') return `· 回合结束（${boundedStr(entry.stopReason, 40) || 'unknown'}）`;
   if (phase === 'timeout') return '· 超时，已取消并准备回退';
+  if (phase === 'permission-bridge-unavailable') return '· 审批桥不可用，已按失败处理并准备回退';
   if (phase === 'cancelled') return '· 已按停止请求取消';
   if (phase === 'spawn' || phase === 'session' || phase === 'prompt' || phase === 'exit') {
     const detail = boundedStr(entry.error, 400);

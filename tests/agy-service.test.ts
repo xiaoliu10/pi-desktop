@@ -64,8 +64,21 @@ describe('agy agent profile', () => {
     expect(fs.readFileSync(file, 'utf8')).toContain('my own agent');
   });
 
-  it('quotes runner paths containing spaces', () => {
-    expect(agyProfileContent('/Applications/My App/acp-runner.cjs')).toContain('"/Applications/My App/acp-runner.cjs"');
+  it('spawns the runner by path instead of baking in a node binary', () => {
+    // process.execPath in Desktop main is the Electron binary, and pi-subagents
+    // validates external-cli args as string[]. Both broke a real launch.
+    const text = agyProfileContent('/ext/desktop-agy/acp-runner.cjs');
+    expect(text).not.toContain('args:');
+    expect(text).not.toContain('execPath');
+    expect(text).toContain('command: /ext/desktop-agy/acp-runner.cjs');
+  });
+
+  it('keeps a spaced install path parseable as a plain YAML scalar', () => {
+    const text = agyProfileContent('/Applications/PI Desktop.app/Contents/Resources/desktop-agy/acp-runner.cjs');
+    const line = text.split('\n').find(l => l.trimStart().startsWith('command: '))!;
+    expect(line).toBeDefined();
+    expect(line.trimEnd().endsWith('acp-runner.cjs')).toBe(true);
+    expect(line).not.toMatch(/: .*: /);
   });
 });
 
