@@ -5,6 +5,8 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ## [Unreleased]
 
+## [0.1.62] - 2026-12-02
+
 ### English
 
 - Pick the Orchestrator project from a dropdown in Settings → Models. It lists your sidebar projects and any directory that already has its own pair, so you no longer need to switch projects in the sidebar to configure each one. "Other directory…" covers projects not yet opened in Desktop.
