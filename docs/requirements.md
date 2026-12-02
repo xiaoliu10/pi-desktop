@@ -672,6 +672,10 @@
 
 **状态**：实现完成，单测 + 真实浏览器 + 真实 runner 进程级验证通过；**真实 agy 冒烟待用户自行完成一次 `agy acp --login` 后验收**（本机实测 ACP 静默登录失败、`-p` 可用；Desktop 不代跑登录）。待发版验收。
 
+**验证边界（勿把契约验证误读为真机验证）**：
+- 已实测：回退四类失败（真实 runner 进程退出码）、进程树清理、权限桥三模式、runner→日志→面板投影、设置开关（真实 Chromium）、显式 agent 路由。
+- 仅契约/文本验证、**未真机实测**：① Windows 启动——只断言 profile 文本形态（`node.exe`+args+YAML 引号）与 node 可启动该 .cjs，无真 Windows 机器启动，backend→profile 的 `env.executable` 装配靠代码审阅；② 整机 GUI 端到端——「Desktop GUI 发起委托→面板显示真实 agy 会话」未跑，依赖真 GUI + 真 agy 登录（即下方待验收项）。
+
 **回归触发**：改 `extensions/desktop-agy/*`（runner/路由/workflow）、`src/main/pi/agy-service.ts`、`src/shared/agy-acp.ts`、backend 的 agy 注入分支、`agySubagents` 偏好读写；上游 ACP 权限选项语义或 `agy acp` 认证行为变化。
 
 ### R-remote-01　远控配对用短时效配对码，不靠长驻 token 二维码
