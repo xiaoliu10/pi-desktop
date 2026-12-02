@@ -10,12 +10,18 @@ README 只保留最近版本摘要；本文件为完整记录。
 - Pick the Orchestrator project from a dropdown in Settings → Models. It lists your sidebar projects and any directory that already has its own pair, so you no longer need to switch projects in the sidebar to configure each one. "Other directory…" covers projects not yet opened in Desktop.
 - Fix the workbench browser so pages fill the available height instead of leaving a large blank area below.
 - Sending a `/goal`, `/sisyphus`, or `/goal-tweak` command no longer leaves its text stuck in the composer. The goal extension starts its own turn without awaiting it, so pi replies `handled` before the turn's `agent_start` arrives; the composer now recognizes these drafting commands by name instead of relying on the event arrival order.
+- When the Orchestrator planner keeps revising the plan and the rework limit is reached, the task no longer stops in a blocked state. The planner (decision model) keeps its model, regains the execution permission you granted, and completes the remaining work itself (a new "takeover" phase). It finishes once it stops rewriting the checklist; the role timeline shows "Planner takeover · hands-on".
+- A loop guard prevents runaway cost: if the planner keeps rewriting the checklist for three takeover turns, the task ends as blocked with an explicit "takeover stalled" reason instead of looping forever. Stop still wins immediately, and a new message cancels an unfinished takeover.
+- Fixed a handoff de-duplication bug where the planner takeover could be silently swallowed because it shared the task/role/revision triple with the preceding review handoff; the de-duplication key now includes the handoff reason.
 
 ### 中文
 
 - 在「设置 → 模型」里用下拉框选择要配置 Orchestrator 配对的项目。下拉列出侧栏项目和已单独配置的目录，不必再回侧栏切换会话；从没在 Desktop 打开的目录用「其他目录…」选择。
 - 修复工作台浏览器网页只显示顶部一小段的问题，网页现在会填满可用高度。
 - 发送 `/goal`、`/sisyphus` 或带参 `/goal-tweak` 后，输入框不再残留已发出的原文。目标扩展不等待自建回合就返回，pi 会在回合的 `agent_start` 到达前先回 `handled`；输入框改为按命令名确定性识别起草命令，不再依赖事件到达顺序。
+- Orchestrator 规划者在复核阶段反复修订计划、达到返工上限后，任务不再以「已阻塞」终态停摆：规划者（决策模型）保留原模型、切回你批准的执行权限，亲自完成剩余项（新增「接管」阶段）。它停止改写任务清单即视为完成，角色时间线显示「规划者接管 · 亲自执行」。
+- 新增循环护栏：规划者接管后若仍持续改写清单达 3 个回合，任务以明确的「接管停滞」原因转阻塞，而不是无限循环烧钱。停止仍立即生效，发送新消息会取消未完成的接管。
+- 修复一个交接去重缺陷：接管 handoff 与上一轮复核 handoff 的任务/角色/版本三元组相同，会被旧去重键静默吞掉；去重键现在包含交接原因。
 
 ## [0.1.61] - 2026-11-29
 
