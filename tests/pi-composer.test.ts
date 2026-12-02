@@ -1,12 +1,22 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {projectFiles,projectContext,readContext} from '../src/main/pi/composer-service';
-import {contextPrompt} from '../src/shared/composer';
+import {contextPrompt,isTurnStartingGoalCommand} from '../src/shared/composer';
 const roots:string[]=[];
 afterEach(async()=>{await Promise.all(roots.splice(0).map(root=>fs.rm(root,{recursive:true,force:true})));});
 async function setup(){const root=await fs.mkdtemp(path.join(os.tmpdir(),'pi-context-'));roots.push(root);return root;}
+describe('isTurnStartingGoalCommand', () => {
+  // 裸 /goal、/sisyphus 也会进入起草并 sendUserMessage（空 topic 由 goalDraftingPrompt 兜底）。
+  it.each(['/goal', '/sisyphus', '/goal 做一个工作台', '/sisyphus 持续优化指标', '/goal-tweak 把预算调高', '  /goal  带空格前缀  '])('recognizes the turn-starting drafting command %s', text => {
+    expect(isTurnStartingGoalCommand(text)).toBe(true);
+  });
+  // 裸 /goal-tweak 提前返回不启动回合；-direct 不走 sendUserMessage；选择/普通命令不误判。
+  it.each(['/goal-tweak', '/goal-list', '/goal-focus', '/goal-direct x', '/sisyphus-direct x', '/plan 改配置', '普通消息', '/goalx 冒名命令'])('does not treat as turn-starting: %s', text => {
+    expect(isTurnStartingGoalCommand(text)).toBe(false);
+  });
+});
 it('lists project files without dependencies and rejects escaped symlinks',async()=>{
  const root=await setup();const project=path.join(root,'project');await fs.mkdir(path.join(project,'node_modules'),{recursive:true});
  await fs.writeFile(path.join(project,'main.ts'),'export const value=1;');await fs.writeFile(path.join(project,'node_modules','huge.js'),'ignored');await fs.writeFile(path.join(root,'outside.txt'),'outside');await fs.symlink(path.join(root,'outside.txt'),path.join(project,'link.txt'));

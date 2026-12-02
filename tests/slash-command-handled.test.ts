@@ -71,6 +71,17 @@ describe('slash command disposition=handled settles the optimistic send', () => 
     expect(after.notifications.some(n => n.title.includes('文字已退回输入框'))).toBe(false);
   });
 
+  it('keeps the draft cleared for /goal even when handled resolves before agent_start arrives (real pi-goal-x ordering)', async () => {
+    // pi-goal-x 的 goal 处理器不 await sendUserMessage 就返回，pi 会在内部回合的
+    // agent_start 发出之前先回 disposition=handled。不能靠事件到达竞速判定，必须确定性识别起草命令。
+    api.prompt.mockResolvedValueOnce('handled'); // 注意：没有先 emit agent_start
+    usePiStore.getState().send('/goal 完善 AQA 自动量化交易工作台');
+    await vi.advanceTimersByTimeAsync(50);
+    const after = usePiStore.getState();
+    expect(after.draftText).toBe(''); // 慢路径也不得把已发出的 /goal 退回输入框
+    expect(after.notifications.some(n => n.title.includes('文字已退回输入框'))).toBe(false);
+  });
+
   it('restores the draft for a handled command that starts no turn (/plan toggle)', async () => {
     api.prompt.mockResolvedValueOnce('handled');
     usePiStore.getState().send('/plan 把配置页面都改到左下角齿轮');

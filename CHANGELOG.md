@@ -5,6 +5,14 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ## [Unreleased]
 
+### English
+
+- Sending a `/goal`, `/sisyphus`, or `/goal-tweak` command no longer leaves its text stuck in the composer. The goal extension starts its own turn without awaiting it, so pi replies `handled` before the turn's `agent_start` arrives; the composer now recognizes these drafting commands by name instead of relying on the event arrival order.
+
+### 中文
+
+- 发送 `/goal`、`/sisyphus` 或带参 `/goal-tweak` 后，输入框不再残留已发出的原文。目标扩展不等待自建回合就返回，pi 会在回合的 `agent_start` 到达前先回 `handled`；输入框改为按命令名确定性识别起草命令，不再依赖事件到达顺序。
+
 ## [0.1.61] - 2026-11-29
 
 ### English

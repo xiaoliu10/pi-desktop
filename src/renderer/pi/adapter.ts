@@ -1,4 +1,4 @@
-import { contextPrompt, isGoalSelectionCommand, parseContextPrompt, type ContextItem, type ThinkingLevel } from '../../shared/composer';
+import { contextPrompt, isGoalSelectionCommand, isTurnStartingGoalCommand, parseContextPrompt, type ContextItem, type ThinkingLevel } from '../../shared/composer';
 import { isOrchestratorPair } from '../../shared/orchestrator';
 import { ORCHESTRATOR_CONTINUE_CUSTOM_TYPE, readOrchestratorContinuation } from '../replica/chat/orchestrator-timeline';
 import { closeTransientPopovers } from '../replica/popovers';
@@ -2420,8 +2420,11 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
             // 气泡、退回文字；② 命令自己 sendUserMessage 启动了回合（pi-goal-x 的 /goal）——agent_start
             // 已到或紧随其后，原文已作为该回合的种子；再退回就是「发出后输入框还留着原文」（用户实报）。
             // 判据：本会话当前回合归属就是这次发送（agent_start 在 handled 应答之前到达）。
+            // pi-goal-x 的起草命令不 await sendUserMessage，handled 通常先于 agent_start 到达，
+            // 竞速判据在常见时序下恒为 false——用命令名确定性兜底（见 isTurnStartingGoalCommand），
+            // 让慢路径与快路径落到完全相同的下游处理，已发出的 /goal 不会被退回输入框。
             const current = get();
-            const startedOwnTurn = activeTurn.get(run.key) === send.id;
+            const startedOwnTurn = activeTurn.get(run.key) === send.id || isTurnStartingGoalCommand(text);
             set({
               sends: current.sends?.filter(s => s.id !== send.id || !!s.confirmedId || startedOwnTurn),
               ...(current.sentAt?.key === run.key && current.sentAt.at === send.at && !startedOwnTurn ? { sentAt: undefined } : {}),
