@@ -631,6 +631,22 @@
 - 边界（刻意保守，防吞真实交互）：带 `options` 的 `select` **不取消**——超大问卷（问题/选项数超桥接上限）本来就要原样透传给用户；`title` 带 `desktop-` 前缀的保留通道不归此判据；认不出的一律走通用对话框。
 - 回归：`tests/pi-rpc.test.ts`「unbridged native input must not leak to viewers」（断言无 `ui` emit、`pendingDialogs` 为空、发出 `ui-resolved` 与 cancelled 应答；改坏即红）。
 
+### R-collab-03　Synapse 员工工作台瘦客户端：可注册、可审批，服务端唯一真源
+
+**需求**：Desktop 作为 Synapse C/S 平台的服务端托管瘦客户端接入 Electron App。服务端是唯一真源（物料/产物/记忆/知识库/对话不落客户端本地），本地只持久化设备标识与拉取游标等可重建状态。复用已测试的核心库 `src/main/workbench/workbench-client.ts`，不重写。
+
+**验收**：
+- 设置 → 员工工作台填 baseUrl/token 并启用后，客户端注册到 Hub（`getState=online`）；断网转 offline，恢复自动重连（核心库已处理 404 重注册与游标续拉）。app 启动仅在 enabled 时自动连接，冒烟/禁用不连。
+- 令牌经 Electron safeStorage 加密落盘；`current()`/`status()` 只暴露 `hasToken`，不回传明文/密文；保存后输入框明文不残留。
+- deviceId 首次生成并持久化，重启/换网不变；未填地址/令牌启用直接报错，不静默兜底。
+- 服务端产生人工审批（kind='approval'，ref_id=审批 id）时面板收到通知，可通过/驳回并填理由，调 `workbenchDecide`，决策幂等由服务端保证。
+- IPC 走统一 `createIpcHandle`（授权先于业务、严格一次、语义透传）；来源校验沿用主窗口 webContents/mainFrame 检查。
+- 回归：`tests/workbench/workbench-client.test.ts`（核心库 9 项）、`workbench-service.test.ts`（配置加密/deviceId/生命周期/decide/startup）、`workbench-ipc.test.ts`（无 Electron 注册→授权→执行链路）、`workbench-panel.browser.cjs`（真实 Chromium：状态/审批/配置/推送）。
+
+**状态**：已实现，单测 + 真实浏览器红→绿，待发版验收。
+
+**回归触发**：改 `workbench-service.ts`/`workbench-ipc.ts`/`WorkbenchPane.tsx`、Hub 员工面 API 契约（register/inbox/decide）、或核心库 `workbench-client.ts` 时重新判定。
+
 ### R-remote-01　远控配对用短时效配对码，不靠长驻 token 二维码
 
 **需求**：LAN 远控的手机接入凭证改为「6 位数字配对码（120s TTL、一次性）→ 换 12h 短时效 session」，避免 URL 里长驻 32 位 hex token（= 永久钥匙）。配对码在 `POST /api/pair` 鉴权前拦截验证；5 次失败锁 5 分钟；比较用 `timingSafeEqual` 定长比较。长期 token 仅迁移期保留。

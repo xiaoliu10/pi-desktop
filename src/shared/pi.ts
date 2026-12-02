@@ -247,6 +247,14 @@ export interface LocalPiApi extends importSettingsApi {
   tunnelGet(): Promise<{ enabled: boolean; relayUrl: string; deviceName: string; hasKey: boolean }>;
   tunnelSave(patch: { enabled?: boolean; relayUrl?: string; deviceName?: string; key?: string }): Promise<{ enabled: boolean; relayUrl: string; deviceName: string; hasKey: boolean }>;
   tunnelStatus(): Promise<TunnelStatus>;
+  /** Synapse 员工工作台（C/S 瘦客户端）：连接配置/状态/通知/审批。 */
+  workbenchConfig(): Promise<import('./workbench').WorkbenchConfigView>;
+  workbenchStatus(): Promise<import('./workbench').WorkbenchStatus>;
+  workbenchNotifications(): Promise<import('./workbench').WorkbenchNotification[]>;
+  workbenchConfigure(patch: import('./workbench').WorkbenchConfigPatch): Promise<import('./workbench').WorkbenchConfigView>;
+  workbenchDecide(approvalId: string, decision: 'approved' | 'rejected', reason: string): Promise<import('./workbench').WorkbenchDecision>;
+  onWorkbenchStatus(listener: (status: import('./workbench').WorkbenchStatus) => void): () => void;
+  onWorkbenchNotifications(listener: (notes: import('./workbench').WorkbenchNotification[]) => void): () => void;
   /** 生成手机端一次性配对二维码（relay 托管页）：返回 view_url + token + 有效期秒数。 */
   tunnelPair(): Promise<{ viewUrl: string; token: string; expiresIn: number } | null>;
   imConfig(): Promise<ImConfig>;

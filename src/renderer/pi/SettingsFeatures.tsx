@@ -11,8 +11,9 @@ import './settings-features.css';
 import { OfficialSubagentSetup } from './OfficialSubagentSetup';
 import { VoicePane } from './VoicePane';
 import { MemoryBrowser, MemorySwitch } from './MemoryControls';
+import { WorkbenchPane } from './WorkbenchPane';
 const api = () => window.localPi;
-const names: Record<string,string>={ai:'AI 默认行为',memory:'记忆',shortcuts:'快捷键',voice:'语音输入',instructions:'指令与提示词',skills:'技能',mcp:'MCP 服务',extensions:'扩展',subagents:'子代理',workspace:'连接',import:'导入会话',projects:'项目',archived:'已归档会话',usage:'数据统计'};
+const names: Record<string,string>={ai:'AI 默认行为',memory:'记忆',shortcuts:'快捷键',voice:'语音输入',instructions:'指令与提示词',skills:'技能',mcp:'MCP 服务',extensions:'扩展',subagents:'子代理',workspace:'连接','workbench-client':'员工工作台',import:'导入会话',projects:'项目',archived:'已归档会话',usage:'数据统计'};
 const actionNames:Record<ShortcutAction,string>={search:'全局搜索',newSession:'新建会话',settings:'打开设置',workbench:'显示 / 隐藏工作面板',sidebar:'折叠 / 展开侧栏',stop:'停止当前任务'};
 const template=(kind:ResourceKind,name:string)=>kind==='extensions'?`export default function(pi) {\n  pi.registerCommand('${name}', {\n    description: '我的扩展命令',\n    handler: async (_args, ctx) => { ctx.ui.notify('扩展已运行'); }\n  });\n}\n`:kind==='skills'?`---\nname: ${name}\ndescription: 描述何时应该使用这个技能\n---\n\n# ${name}\n\n在这里填写步骤。\n`:kind==='subagents'?`---\nname: ${name}\ndescription: 专注的只读研究助手\ntools: read, grep, find, ls\n---\n\n你是一个只读研究助手。根据任务检查项目并给出结论，不修改文件。\n`:`# ${name}\n\n在这里填写指令。\n`;
 export function SettingsFeatures({page,cwd,query,workspace,loadedExtensionPaths,extensionsContent}:{page:SettingsNavId;cwd?:string;query:string;workspace:ReactNode;loadedExtensionPaths?: string[];extensionsContent?:ReactNode}) {
@@ -94,6 +95,7 @@ export function SettingsFeatures({page,cwd,query,workspace,loadedExtensionPaths,
       </section>}
     {data&&page==='shortcuts'&&<ShortcutsPane data={data} query={query} busy={busy} act={act}/>}
     {page==='voice'&&<VoicePane busy={busy} act={act}/>}
+    {page==='workbench-client'&&<WorkbenchPane busy={busy} act={act}/>}
     {/* 扩展管理：完整能力（安装/启停/新建/源码编辑/内置扩展列表）由插件市场页内嵌于此（extensionsContent）。
         extensionsContent 缺省时（预览环境）退化为跳转提示。 */}
     {data&&page==='extensions'&&(extensionsContent??<section className="pi-features__card"><h2>扩展管理在「插件市场」</h2><p>安装与注册 npm 包、扩展启停、新建扩展、源码编辑与 Desktop 内置扩展列表，统一在「插件市场」管理。</p></section>)}

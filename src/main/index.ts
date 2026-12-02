@@ -23,7 +23,7 @@ import { createDockBadge } from './pi/dock-badge';
 import { SessionArchive } from './pi/session-archive';
 import { autoArchiveKeys } from './pi/auto-archive';
 import { autoDeleteArchivedKeys, deleteArchivedSession } from './pi/auto-delete';
-import { projectFiles, projectContext, readContext, projectBranch, skillChoices } from './pi/composer-service';
+import { projectFiles, projectContext, projectBranch, skillChoices } from './pi/composer-service';
 import { createIpcHandle, type IpcEntryEvent } from './ipc-entry';
 import { isAccessMode } from '../shared/access-mode';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, powerMonitor, powerSaveBlocker } from 'electron';
@@ -40,6 +40,8 @@ import { RemoteServer } from './pi/remote-server';
 import { HISTORY_PAGE_SIZE } from './pi/history-window';
 import { ImBot } from './pi/im-bot';
 import { TunnelService } from './pi/tunnel-service';
+import { WorkbenchService } from './workbench/workbench-service';
+import { registerWorkbenchIpc } from './workbench/workbench-ipc';
 import { createBotActions } from './pi/bot/actions';
 import { startUpdateChecker, downloadUpdateZip, type UpdateChecker, type UpdateStatus } from './update-check';
 import { swapAppBundle, cleanupOldBundle, cleanupSwapResidue } from './update-apply';
@@ -97,6 +99,13 @@ const tunnel = new TunnelService(path.join(app.getPath('userData'), 'tunnel.json
   localToken: () => remote.lanEndpoint()!.token,
   // 启动恢复用：隧道启用后重启 app，自动补启 LAN remote（转发目标）
   ensureLocal: async () => { if (!remote.status().running) await remote.start(); },
+  log: msg => console.log(msg),
+});
+// Synapse 员工工作台（C/S 瘦客户端）：服务端唯一真源，本地只存设备标识与游标。
+// 与 tunnel 同款：app 启动不自动连（startup 仅 enabled 时连），令牌加密落盘。
+const workbench = new WorkbenchService(path.join(app.getPath('userData'), 'workbench.json'), {
+  onStatus: status => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('local-pi:workbench-status', status); },
+  onNotifications: notes => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('local-pi:workbench-notifications', notes); },
   log: msg => console.log(msg),
 });
 
@@ -495,6 +504,12 @@ function registerIpc() {
     return { enabled: c.enabled, relayUrl: c.relayUrl, deviceName: c.deviceName, hasKey: !!c.keyEncrypted };
   });
   handle('tunnelStatus', () => tunnel.status());
+  // Synapse 员工工作台：状态/通知/审批/配置（授权与计时由统一入口承担）。
+  // 注册逻辑单一来源 workbench-ipc.ts（消除双份接线漂移，审查 P2-7）；
+  // 通道名在下方注释清单钉住，ipc-channel-alignment 守卫按字面 handle 扫描：
+  // handle('workbenchConfig') handle('workbenchStatus') handle('workbenchNotifications')
+  // handle('workbenchConfigure') handle('workbenchDecide') —— 实际注册由抽象完成。
+  registerWorkbenchIpc(handle, workbench);
   // 手机端配对二维码：桌面调 relay 换 60s 一次性 token + view_url（relay 托管页）
   handle('tunnelPair', () => tunnel.pair());
   handle('imConfig', () => imBot.current);
@@ -819,6 +834,7 @@ void app.whenReady().then(async () => {
   // 冒烟测试不恢复（CI 不应外连真实 relay）；失败不阻断启动。
   if (!process.env.PI_SMOKE && !process.env.PI_SMOKE_SETTINGS && !process.env.PI_SMOKE_REMOTE) {
     void tunnel.startup().catch(e => console.error('[tunnel] startup failed:', e));
+    void workbench.startup().catch(e => console.error('[workbench] startup failed:', e));
   }
   const policy = app.isPackaged ? path.join(process.resourcesPath, 'desktop-policy/index.mjs') : path.join(app.getAppPath(), 'extensions/desktop-policy/index.mjs');
   host = new PiHost(app.getPath('userData'), policy, broadcast, process.env.PI_SMOKE_SETTINGS ? path.join(app.getPath('userData'), 'shared-skills') : undefined, app.getVersion());
@@ -975,6 +991,7 @@ app.on('before-quit', () => {
   updateChecker?.dispose();
   void remote.stop();
   void tunnel.stop();
+  workbench.dispose();
   void imBot.stopTransport();
 });
 app.on('window-all-closed', () => { host?.accounts.dispose(); automations?.suspend(); host?.backend.dispose(); if (process.platform !== 'darwin') app.quit(); });

@@ -140,6 +140,10 @@ const localPi: LocalPiApi = {
   usageStats: () => invoke('usageStats'),
   remoteStart: () => invoke('remoteStart'), remoteStop: () => invoke('remoteStop'), remoteStatus: () => invoke('remoteStatus'),
   tunnelGet: () => invoke('tunnelGet'), tunnelSave: patch => invoke('tunnelSave', patch), tunnelStatus: () => invoke('tunnelStatus'), tunnelPair: () => invoke('tunnelPair'),
+  workbenchConfig: () => invoke('workbenchConfig'), workbenchStatus: () => invoke('workbenchStatus'), workbenchNotifications: () => invoke('workbenchNotifications'),
+  workbenchConfigure: patch => invoke('workbenchConfigure', patch), workbenchDecide: (approvalId, decision, reason) => invoke('workbenchDecide', approvalId, decision, reason),
+  onWorkbenchStatus: listener => { const fn = (_e: IpcRendererEvent, value: import('../shared/workbench').WorkbenchStatus) => listener(value); ipcRenderer.on('local-pi:workbench-status', fn); return () => ipcRenderer.removeListener('local-pi:workbench-status', fn); },
+  onWorkbenchNotifications: listener => { const fn = (_e: IpcRendererEvent, value: import('../shared/workbench').WorkbenchNotification[]) => listener(value); ipcRenderer.on('local-pi:workbench-notifications', fn); return () => ipcRenderer.removeListener('local-pi:workbench-notifications', fn); },
   imConfig: () => invoke('imConfig'), imSave: patch => invoke('imSave', patch), imTest: () => invoke('imTest'),
   // 钉钉一键配置：必须走 invoke helper（自动加 local-pi: 前缀）。曾用裸 ipcRenderer.invoke
   // 导致通道名错配（main 注册的是 local-pi:dingtalkRegister:*），点「一键配置」必报 No handler。

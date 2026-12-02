@@ -731,7 +731,7 @@ export interface PluginsLabels {
 export type SettingsNavId =
   | 'general' | 'ai' | 'memory' | 'shortcuts' | 'voice'
   | 'instructions' | 'models' | 'skills' | 'mcp' | 'extensions' | 'subagents'
-  | 'workspace' | 'import' | 'projects' | 'archived' | 'usage' | 'info';
+  | 'workspace' | 'workbench-client' | 'import' | 'projects' | 'archived' | 'usage' | 'info';
 
 export interface SettingsNavSection {
   label: string;
