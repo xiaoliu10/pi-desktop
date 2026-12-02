@@ -910,15 +910,17 @@ export default function PiReplicaApp() {
           defaultProvider={s.catalog?.defaultProvider}
           defaultModel={s.catalog?.defaultModel}
           orchestratorProject={projectCwd}
-          projectPair={projectCwd && s.desktopPreferences?.orchestratorProjectPairs && Object.hasOwn(s.desktopPreferences.orchestratorProjectPairs, projectCwd) ? preferredPair : undefined}
-          onSaveProjectPair={async pair => {
-            if (!projectCwd) throw new Error('请先选择项目。');
-            await window.localPi.saveDesktopSettings({ orchestratorProjectPair: { cwd: projectCwd, pair } });
+          orchestratorProjects={(s.desktopPreferences?.projects ?? []).map(p => ({ path: p.path, name: p.name }))}
+          onPickOrchestratorProject={() => window.localPi.pickDirectory()}
+          onSaveProjectPair={async (projectPath, pair) => {
+            // 项目选择器传入 (cwd, pair)；覆盖按 canonical(cwd) 保存。
+            if (!projectPath) throw new Error('请先选择项目。');
+            await window.localPi.saveDesktopSettings({ orchestratorProjectPair: { cwd: projectPath, pair } });
             usePiStore.setState(state => {
               if (!state.desktopPreferences) return {};
               const pairs = { ...state.desktopPreferences.orchestratorProjectPairs };
-              if (pair) pairs[projectCwd] = pair;
-              else delete pairs[projectCwd];
+              if (pair) pairs[projectPath] = pair;
+              else delete pairs[projectPath];
               return { desktopPreferences: { ...state.desktopPreferences, orchestratorProjectPairs: pairs } };
             });
           }}
