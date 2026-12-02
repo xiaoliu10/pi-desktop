@@ -8,10 +8,12 @@ README 只保留最近版本摘要；本文件为完整记录。
 ### English
 
 - Pick the Orchestrator project from a dropdown in Settings → Models. It lists your sidebar projects and any directory that already has its own pair, so you no longer need to switch projects in the sidebar to configure each one. "Other directory…" covers projects not yet opened in Desktop.
+- Fix the workbench browser so pages fill the available height instead of leaving a large blank area below.
 
 ### 中文
 
 - 在「设置 → 模型」里用下拉框选择要配置 Orchestrator 配对的项目。下拉列出侧栏项目和已单独配置的目录，不必再回侧栏切换会话；从没在 Desktop 打开的目录用「其他目录…」选择。
+- 修复工作台浏览器网页只显示顶部一小段的问题，网页现在会填满可用高度。
 
 ## [0.1.61] - 2026-11-29
 
