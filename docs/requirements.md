@@ -640,6 +640,7 @@
 - 令牌经 Electron safeStorage 加密落盘；`current()`/`status()` 只暴露 `hasToken`，不回传明文/密文；保存后输入框明文不残留。
 - deviceId 首次生成并持久化，重启/换网不变；未填地址/令牌启用直接报错，不静默兜底。
 - 服务端产生人工审批（kind='approval'，ref_id=审批 id）时面板收到通知，可通过/驳回并填理由，调 `workbenchDecide`，决策幂等由服务端保证。
+- **已决状态广播消费（pi-waker ac35571，2026-12-02 契约）**：服务端在审批真实状态变更时向归属账号收件箱追加 `kind='approval_resolved'` 事件（ref_id=审批 id，body=终态：approved/rejected/closed_approved/closed_rejected/cancelled）。渲染层按 ref_id 合并到对应审批卡标记终态，不当新待办、不进普通通知列表；同账号多设备/跨挂载经游标拉取即一致（P2-5 理想方案，无客户端假缓存）。未知终态字符串不猜测语义，权威状态以 GET /approvals/:id 为准。回归：`tests/workbench/workbench-approvals.test.ts`（合并判据 9 项）、`workbench-panel.browser.cjs`（resolved 推送终态合并 + 跨挂载快照一致，反向验证禁用合并即红）。
 - IPC 走统一 `createIpcHandle`（授权先于业务、严格一次、语义透传）；来源校验沿用主窗口 webContents/mainFrame 检查。
 - 回归：`tests/workbench/workbench-client.test.ts`（核心库 9 项）、`workbench-service.test.ts`（配置加密/deviceId/生命周期/decide/startup）、`workbench-ipc.test.ts`（无 Electron 注册→授权→执行链路）、`workbench-panel.browser.cjs`（真实 Chromium：状态/审批/配置/推送）。
 

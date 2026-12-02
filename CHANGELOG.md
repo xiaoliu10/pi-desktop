@@ -7,10 +7,12 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ### English
 
+- Employee workbench approval cards now settle to their final state automatically. When an approval is decided on any device or closed through another channel, the server broadcasts a resolution event; every signed-in device merges it into the matching card (approved / rejected / closed / cancelled) instead of keeping a stale to-do. State survives leaving and reopening the panel.
 - Add the Synapse employee workbench as a thin client under Settings → Employee workbench. Enter the Hub address and account token to register this machine, see the connection state (offline / registering / online), receive server notifications, and approve or reject human-confirmation requests with a reason. The server remains the single source of truth; only the device id and pull cursor are stored locally, and the token is encrypted at rest.
 
 ### 中文
 
+- 员工工作台的审批卡现在会自动收口到终态。审批在任意设备被决策或经其他渠道收口时，服务端广播已决事件；同账号的全部设备把它合并到对应卡片（已通过/已驳回/已收口/已取消），不再残留僵尸待办。离开设置页再回来状态不丢。
 - 在「设置 → 员工工作台」接入 Synapse 瘦客户端。填入 Hub 地址与账号令牌即可把本机注册到服务端，查看连接状态（离线/注册中/在线）、接收服务端通知，并对人工确认请求填写理由后通过或驳回。服务端仍是唯一真源，本地只保存设备标识与拉取游标，令牌加密落盘。
 
 ## [0.1.61] - 2026-11-29

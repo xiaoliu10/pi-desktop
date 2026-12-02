@@ -57,7 +57,42 @@ async (page) => {
   await page.evaluate(() => window.statusListeners.forEach(fn => fn({ enabled: true, state: 'online' })));
   await page.waitForFunction(() => document.querySelector('[data-testid="workbench-state"]').textContent === '在线');
 
+  // resolved 事件消费（pi-waker ac35571）：新审批 ap_2 推送后收到 approval_resolved(closed_rejected)
+  // → 合并为终态卡（其他渠道收口），不出通过/驳回按钮，不当新待办。
+  await page.evaluate(() => window.noteListeners.forEach(fn => fn([{ seq: 3, kind: 'approval', title: '发布确认', ref_id: 'ap_2' }])));
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="workbench-approval"]').length === 2);
+  await page.evaluate(() => window.noteListeners.forEach(fn => fn([{ seq: 4, kind: 'approval_resolved', title: '发布确认', ref_id: 'ap_2', body: 'closed_rejected' }])));
+  await page.waitForFunction(() => {
+    const cards = [...document.querySelectorAll('[data-testid="workbench-approval"]')];
+    const c = cards.find(x => x.textContent.includes('发布确认'));
+    return c && c.querySelector('[data-testid="workbench-approval-state"]')?.textContent.includes('已驳回（其他渠道收口）') && !c.querySelector('button');
+  });
+  // resolved 不进普通通知列表（不当新待办/新通知刷屏）
+  const infoText = await page.evaluate(() => [...document.querySelectorAll('.pi-features__card')].at(-1).textContent);
+  assert(!infoText.includes('approval_resolved'), 'resolved 事件不得出现在普通通知列表');
+
+  // 跨挂载持久：重新渲染（模拟离开设置页再回来），快照含 resolved → ap_2 仍终态、ap_1 已决态由服务端事件补齐
+  await page.evaluate(async () => {
+    const entry = await (await fetch('/main.tsx')).text();
+    const React = (await import(entry.match(/"([^"\n]*\/react\.js\?[^"\n]*)"/)[1])).default;
+    const { createRoot } = (await import(entry.match(/"([^"\n]*\/react-dom_client\.js\?[^"\n]*)"/)[1])).default;
+    const { WorkbenchPane } = await import('/pi/WorkbenchPane.tsx');
+    window.localPi.workbenchNotifications = async () => ([
+      { seq: 1, kind: 'approval', title: '部署到生产', body: '节点 node-3 请求人工确认', ref_id: 'ap_1' },
+      { seq: 2, kind: 'info', title: '任务完成', body: '物料已产出' },
+      { seq: 3, kind: 'approval', title: '发布确认', ref_id: 'ap_2' },
+      { seq: 4, kind: 'approval_resolved', title: '发布确认', ref_id: 'ap_2', body: 'closed_rejected' },
+      { seq: 5, kind: 'approval_resolved', title: '部署到生产', ref_id: 'ap_1', body: 'approved' },
+    ]);
+    createRoot(document.getElementById('root')).render(React.createElement(WorkbenchPane, { busy: false, act: async fn => { await fn(); } }));
+  });
+  await page.waitForFunction(() => {
+    const cards = [...document.querySelectorAll('[data-testid="workbench-approval"]')];
+    if (cards.length !== 2) return false;
+    return cards.every(c => c.querySelector('[data-testid="workbench-approval-state"]') && !c.querySelector('button'));
+  });
+
   assert(errors.length === 0, 'browser errors: ' + errors.join('\n'));
-  console.log('PASS: 工作台面板 状态/审批/配置/推送');
+  console.log('PASS: 工作台面板 状态/审批/配置/推送/resolved 终态合并/跨挂载');
   return {};
 }

@@ -4,6 +4,7 @@ import type {
   WorkbenchNotification,
   WorkbenchStatus,
 } from '../../shared/workbench';
+import { approvalCards, RESOLVED_LABELS } from './workbench-approvals';
 
 const api = () => window.localPi;
 
@@ -73,7 +74,9 @@ export function WorkbenchPane(props: { busy: boolean; act: (fn: () => Promise<un
   };
 
   const st = STATE_LABEL[status.state];
-  const approvals = notes.filter(n => n.kind === 'approval' && n.ref_id);
+  // resolved 事件按 ref_id 合并为终态（pi-waker ac35571）：跨挂载/多设备一致，不当新待办。
+  const cards = approvalCards(notes);
+  const pendingCount = cards.filter(c => !c.resolved && !decided[c.refId]).length;
 
   return (
     <div className="pi-features">
@@ -104,16 +107,17 @@ export function WorkbenchPane(props: { busy: boolean; act: (fn: () => Promise<un
       </section>
 
       <section className="pi-features__card">
-        <h2>人工审批（{approvals.length}）</h2>
-        {approvals.length === 0 && <div className="pi-features__empty">暂无待审批通知。服务端产生人工确认时会推送到这里。</div>}
-        {approvals.map(n => {
-          const id = n.ref_id!;
-          const done = decided[id];
+        <h2>人工审批（待处理 {pendingCount}）</h2>
+        {cards.length === 0 && <div className="pi-features__empty">暂无审批通知。服务端产生人工确认时会推送到这里。</div>}
+        {cards.map(c => {
+          const id = c.refId;
+          // 服务端终态优先于本地乐观标记；本地 decided 仅作推送到达前的即时反馈。
+          const done = c.resolved ?? decided[id];
           return (
-            <div className="pi-features__row" key={`${n.seq}-${id}`} data-testid="workbench-approval">
+            <div className="pi-features__row" key={`${c.seq}-${id}`} data-testid="workbench-approval">
               <div>
-                <strong>{n.title}</strong>
-                {n.body && <p>{n.body}</p>}
+                <strong>{c.title}</strong>
+                {c.body && <p>{c.body}</p>}
                 {!done && (
                   <input
                     value={reasons[id] ?? ''}
@@ -126,7 +130,7 @@ export function WorkbenchPane(props: { busy: boolean; act: (fn: () => Promise<un
               </div>
               <div className="pi-features__actions">
                 {done
-                  ? <span className="pi-features__badge">{done === 'approved' ? '已通过' : '已驳回'}</span>
+                  ? <span className="pi-features__badge" data-testid="workbench-approval-state">{RESOLVED_LABELS[done] ?? (done === 'approved' ? '已通过' : '已驳回')}</span>
                   : <>
                     <button className="pi-btn pi-btn--primary" disabled={props.busy} onClick={() => decide(id, 'approved')}>通过</button>
                     <button className="pi-btn pi-btn--outline" disabled={props.busy} onClick={() => decide(id, 'rejected')}>驳回</button>
@@ -139,8 +143,8 @@ export function WorkbenchPane(props: { busy: boolean; act: (fn: () => Promise<un
 
       <section className="pi-features__card">
         <h2>通知（{notes.length}）</h2>
-        {notes.length === 0 && <div className="pi-features__empty">暂无通知。</div>}
-        {notes.slice().reverse().map(n => (
+        {notes.filter(n => n.kind !== 'approval' && n.kind !== 'approval_resolved').length === 0 && <div className="pi-features__empty">暂无通知。</div>}
+        {notes.filter(n => n.kind !== 'approval' && n.kind !== 'approval_resolved').slice().reverse().map(n => (
           <div className="pi-features__row" key={n.seq}>
             <div>
               <strong>{n.title}</strong>
