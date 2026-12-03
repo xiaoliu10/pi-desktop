@@ -73,17 +73,22 @@ export default function desktopPolicy(pi) {
   // —— 这只可能来自本扩展的 plan 收窄（用户/调用方的 loadout 不会把清单工具加进去）。
   // 命中即视为「被 plan 收窄过且未恢复」，把被移除且仍注册的工具加回 active 集。
   const planNarrowSignature = ctx => {
-    let removed;
+    // pi 记录的是增量 diff：收窄之后的扩展重注册等条目同样匹配签名，但它们的 removed
+    // 不含写工具（活体会话实测）。必须跨所有签名条目按名字追踪「最后一次动作」，
+    // 恢复最后动作为 removed 的工具；同一条目内 added 覆盖 removed（先删后加=激活）。
+    const lastAction = new Map();
     try {
       const branch = ctx?.sessionManager?.getBranch?.() ?? [];
       for (const entry of branch) {
         if (entry?.type !== 'message' || entry.message?.role !== 'system') continue;
         const added = (entry.message.toolsAdded ?? []).map(t => t?.name);
-        if (!added.includes('desktop_update_plan')) continue;
-        if ((entry.message.toolsRemoved ?? []).length) removed = (entry.message.toolsRemoved ?? []).map(t => t?.name);
+        const removed = (entry.message.toolsRemoved ?? []).map(t => t?.name);
+        if (!added.includes('desktop_update_plan') || !removed.length) continue;
+        for (const name of removed) lastAction.set(name, 'removed');
+        for (const name of added) lastAction.set(name, 'added');
       }
     } catch { /* 读不了 transcript 不阻断策略 */ }
-    return removed;
+    return [...lastAction].filter(([, action]) => action === 'removed').map(([name]) => name);
   };
   const restoreBySignature = ctx => {
     const removed = planNarrowSignature(ctx);
