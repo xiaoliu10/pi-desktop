@@ -93,6 +93,7 @@ PI Desktop 通过 pi 的 RPC 模式驱动本地 pi。CLI 会话从磁盘发现�
 <table>
 <thead><tr><th>版本</th><th>发布内容</th></tr></thead>
 <tbody>
+<tr><td><strong>0.1.63</strong></td><td>plan 收窄的工具表跨重启/切模式自动恢复（旧会话也能自愈找回写工具）。快捷键设置页秒开，不再等全量设置扫描。项目目录改为默认范围+审批入口，不再是硬边界。</td></tr>
 <tr><td><strong>0.1.62</strong></td><td>Orchestrator 返工耗尽后由规划者接管完成任务，不再停在阻塞。Orchestrator 项目可下拉选择；工作台浏览器填满高度；/goal 输入框可靠清空。</td></tr>
 <tr><td><strong>0.1.61</strong></td><td>可按项目配置 Orchestrator 规划者和执行者。切换配对会停止当前任务，并保留已排队的追问。</td></tr>
 <tr><td><strong>0.1.60</strong></td><td>已有会话可保留草稿和历史切换到 Orchestrator。在当前对话中查看目标列表，选择要聚焦的目标。</td></tr>
@@ -102,7 +103,6 @@ PI Desktop 通过 pi 的 RPC 模式驱动本地 pi。CLI 会话从磁盘发现�
 <tr><td><strong>0.1.56</strong></td><td><ul><li><strong>内置 pi 运行时升级到 1.6.0</strong>：OpenAI/Azure/Codex 提供商新增 GPT-6.2 Astra/Sol 模型，find 工具路径模式改为相对搜索目录解析，本机 CLI 兼容窗口放宽到接受本机安装的 pi 1.6.x；上游扩展 API 变更不影响 Desktop 自带扩展。</li><li><strong>macOS Dock 角标按会话计数而不是按完成次数</strong>：每个有完成结果的后台会话只计一次，回到应用前不累加——同一会话完成多轮不再把数字刷高。</li><li><strong>发送技能命令只显示一条用户消息</strong>：运行中和刷新后的历史都只保留一个气泡和一个可展开的技能标记，不再重复。</li></ul></td></tr>
 <tr><td><strong>0.1.55</strong></td><td><ul><li><strong>运行中任务不再把技能全文摊在对话里</strong>：发送 <code>/skill</code> 命令后，pi 会在历史刷新确认前回推展开的技能全文，这个窗口此前会把整页 SKILL.md 以原始 XML 刷屏（折叠摘要只在重新打开会话后出现）。运行中的气泡现在与落盘历史同样折叠成一行摘要（点开可查），只保留你的指令可见。</li></ul></td></tr>
 <tr><td><strong>0.1.54</strong></td><td><ul><li><strong>大窗口下工作面板可以拖得宽得多</strong>：原固定 700px 上限导致桌面版网页（min-width 1000px+）即使在 1920 宽窗口里也横向溢出；上限改为随窗口走（<code>max(700, 窗口宽的 60%)</code>），窗口缩小时自动回钳。</li><li><strong>隧道失败现在显示真实原因</strong>，不再永远停在「连接 relay 中」——relay 拒绝（如服务器重新部署后 key 失效）会显示在隧道状态详情里，不再静默无限重试。</li><li><strong>宿主主会话删除后，子代理会话不再漏进侧栏</strong>：删主会话只删文件、pi-subagents 运行目录仍在磁盘上；父会话推断现在即使宿主文件缺失也能凭 <code>run-N</code> 布局认亲，孤儿子会话保持隐藏。</li></ul></td></tr>
-<tr><td><strong>0.1.53</strong></td><td><ul><li><strong>任务运行中侧栏菊花不再失明</strong>：运行开始事件丢失时，会话此前会整回合卡在「空闲」态（无菊花、计时与停止失效），而 agent 实际一直在工作。看门狗现在双向对账——转写仍在增长的 idle 会话会向 pi 核实并自动拉直为运行中；真空闲会话绝不误翻。</li></ul></td></tr>
 </tbody>
 </table>
 

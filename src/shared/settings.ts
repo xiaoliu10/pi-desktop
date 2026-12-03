@@ -76,6 +76,7 @@ export type DesktopSettingsPatch = Partial<Pick<DesktopPreferences, 'behavior' |
 };
 export interface SettingsApi {
   settingsSnapshot(cwd?: string): Promise<SettingsSnapshot>;
+  readDesktopPreferences(): Promise<DesktopPreferences>;
   saveDesktopSettings(patch: DesktopSettingsPatch): Promise<void>;
   saveAiSettings(value: SettingsSnapshot['ai']): Promise<void>;
   /** 开关 Codemode：写 pi settings.json 的 defaultTools（+codemode），新会话生效。 */

@@ -1,7 +1,7 @@
 import type { AccessMode } from '../../shared/access-mode';
 import { Icon } from '../replica/Icons';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ARCHIVE_RETENTION_DAYS, DEFAULT_ARCHIVE_RETENTION_DAYS, DEFAULT_SHORTCUTS, type ResourceKind, type EditableResource, type ResourceDocument, type SettingsSnapshot, type ShortcutAction } from '../../shared/settings';
+import { ARCHIVE_RETENTION_DAYS, DEFAULT_ARCHIVE_RETENTION_DAYS, DEFAULT_SHORTCUTS, type DesktopPreferences, type ResourceKind, type EditableResource, type ResourceDocument, type SettingsSnapshot, type ShortcutAction } from '../../shared/settings';
 import type { SettingsNavId } from '../replica/contracts';
 import { usePiStore } from './adapter';
 import { ShortcutsPane } from './ShortcutsPane';
@@ -50,10 +50,47 @@ export function SettingsFeatures({page,cwd,query,workspace,loadedExtensionPaths,
   },[page,data]);
   const [task,setTask]=useState(''),[agent,setAgent]=useState('');
   const [memStatus,setMemStatus]=useState<{enabled:boolean;plugin:{kind:'extension';id:string;label?:string}|{kind:'builtin'};builtinDir:string;hint:string}>();
+  const [shortcutBindings, setShortcutBindings] = useState<DesktopPreferences['shortcuts']>();
   const sequence=useRef(0);
-  async function load(){const n=++sequence.current;const value=await api().settingsSnapshot(project||undefined);if(n!==sequence.current)return;setData(value);usePiStore.setState({desktopPreferences:value.preferences});}
-  async function act(fn:()=>Promise<unknown>,message?:string){if(busy)return;setBusy(true);setError('');try{await fn();await load();if(message)setNotice(message);}catch(e){setError(String((e as Error).message||e));}finally{setBusy(false);}}
-  useEffect(()=>{setError('');setEditor(undefined);setCreating(false);void load().catch(e=>setError(String(e)));return()=>{sequence.current++;};},[project,page]);
+  const loadScope=useRef(0);
+  async function load() {
+    const n = ++sequence.current;
+    if (page === 'shortcuts') {
+      const preferences = await api().readDesktopPreferences();
+      if (n !== sequence.current) return;
+      setShortcutBindings(preferences.shortcuts);
+      usePiStore.setState({ desktopPreferences: preferences });
+      return;
+    }
+    const value = await api().settingsSnapshot(project || undefined);
+    if (n !== sequence.current) return;
+    setData(value);
+    usePiStore.setState({ desktopPreferences: value.preferences });
+  }
+  async function act(fn: (() => Promise<unknown>) | undefined, message?: string) {
+    if (busy) return;
+    const current = loadScope.current;
+    setBusy(true);
+    setError('');
+    try {
+      await fn?.();
+      if (current !== loadScope.current) return;
+      await load();
+      if (current === loadScope.current && message) setNotice(message);
+    } catch (e) {
+      if (current === loadScope.current) setError(String((e as Error).message || e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    setError('');
+    setEditor(undefined);
+    setCreating(false);
+    const current = loadScope.current;
+    void load().catch(e => { if (current === loadScope.current) setError(String(e)); });
+    return () => { loadScope.current++; sequence.current++; };
+  }, [project, page]);
   useEffect(()=>{const off=api().onEvent(e=>{if(e.type==='resources-changed')setNotice('磁盘资源已变化。请刷新列表；保存编辑时会检查版本，防止覆盖外部修改。');});return off;},[]);
   useEffect(()=>{ if(page!=='memory') return; let active=true; api().memoryAssistStatus(Boolean(data?.preferences.memoryAssist)).then(value=>{if(active)setMemStatus(value);}).catch(()=>{if(active)setMemStatus(undefined);}); return()=>{active=false;}; },[page,data?.preferences.memoryAssist]);
   const resourceKind:ResourceKind=page==='instructions'?'instructions':page==='subagents'?'subagents':page==='extensions'?'extensions':'skills';
@@ -63,7 +100,7 @@ export function SettingsFeatures({page,cwd,query,workspace,loadedExtensionPaths,
   const saveArchivePrefs=async()=>{if(!data)return;await api().saveDesktopSettings({autoArchive:data.preferences.autoArchive??false,archiveRetentionDays:data.preferences.archiveRetentionDays??DEFAULT_ARCHIVE_RETENTION_DAYS});usePiStore.setState({desktopPreferences:data.preferences});};
   const resourcePages=['instructions','skills','subagents'].includes(page);
   return <div className="pi-features" aria-busy={busy}>
-    <header className="pi-features__heading"><div><h1 className="pi-settings__title">{names[page]||page}</h1><p>真实本地设置 · 修改会保存到对应配置文件</p></div><button className="pi-btn pi-btn--outline" disabled={busy} onClick={()=>void act(load,'已刷新')}>刷新</button></header>
+    <header className="pi-features__heading"><div><h1 className="pi-settings__title">{names[page]||page}</h1><p>真实本地设置 · 修改会保存到对应配置文件</p></div><button className="pi-btn pi-btn--outline" disabled={busy} onClick={()=>void act(undefined,'已刷新')}>刷新</button></header>
     {error&&<div className="pi-features__alert" role="alert">{error}</div>}{notice&&<div className="pi-features__notice" role="status">{notice}</div>}
     {/* 诊断提示只在与 mcp.json 相关的页面展示，避免在每个设置页顶部都出现。 */}
     {page==='mcp'&&data?.diagnostics.map(d=><p className="pi-features__alert" key={d}>{d}</p>)}
@@ -83,7 +120,7 @@ export function SettingsFeatures({page,cwd,query,workspace,loadedExtensionPaths,
         {project&&<span className="pi-features__scopehint">正在查看 {data?.projects.find(p=>p.path===project)?.name||'项目'} 的专属资源；运行时仍需在连接窗口授权。</span>}
       </div>
     )}
-    {!data&&!error&&<p>正在读取本地配置…</p>}
+    {!(page === 'shortcuts' ? shortcutBindings : data)&&!error&&<p>正在读取本地配置…</p>}
     {/* AI 默认行为/Desktop 执行偏好已并入通用页（PiReplicaApp generalSections 行内保存）；
         记忆独立成页（对齐 ZCode 独立记忆管理页），原 page==='ai' 入口随 AI 页移除而失效。 */}
     {data&&page==='memory'&&<section className="pi-features__card"><h2>记忆</h2>
@@ -93,7 +130,7 @@ export function SettingsFeatures({page,cwd,query,workspace,loadedExtensionPaths,
         {memStatus?.plugin.kind==='builtin'&&<div className="pi-features__actions"><button className="pi-btn pi-btn--primary" disabled={busy} onClick={()=>void act(async()=>{ await window.localPi!.memoryEnableDefault(); await api().memoryAssistStatus(true).then(setMemStatus); },'pi-memory 已安装并注册；新会话生效')}>安装内置记忆插件 pi-memory</button></div>}
         <MemoryBrowser cwd={cwd} projects={data.projects} globalDir={memStatus?.builtinDir}/>
       </section>}
-    {data&&page==='shortcuts'&&<ShortcutsPane data={data} query={query} busy={busy} act={act}/>}
+    {shortcutBindings&&page==='shortcuts'&&<ShortcutsPane bindings={shortcutBindings} query={query} busy={busy} act={act}/>}
     {page==='voice'&&<VoicePane busy={busy} act={act}/>}
     {/* 扩展管理：完整能力（安装/启停/新建/源码编辑/内置扩展列表）由插件市场页内嵌于此（extensionsContent）。
         extensionsContent 缺省时（预览环境）退化为跳转提示。 */}

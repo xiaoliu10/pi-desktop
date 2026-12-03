@@ -6,7 +6,7 @@ export const modes = ['plan', 'ask', 'autoEdit', 'fullAccess'];
 const readers = new Set(['read', 'grep', 'find', 'ls']);
 const writers = new Set(['edit', 'write']);
 export function resolveTarget(cwd, inputPath = '.') {
-  if (typeof inputPath !== 'string' || inputPath.includes('\0')) throw new Error('无效路径');
+  if (typeof inputPath !== 'string' || inputPath.includes(')$/i.test(p)); // AGENTS.md 是说明文件而非执行配置，读取不拦0')) throw new Error('无效路径');
   const absolute = path.resolve(cwd, inputPath === '~' ? os.homedir() : inputPath.startsWith('~/') ? path.join(os.homedir(), inputPath.slice(2)) : inputPath);
   let current = absolute;
   const missing = [];
@@ -24,17 +24,21 @@ export function classify({ mode, tool, input, cwd, builtin }) {
   if (mode === 'fullAccess') return { action: 'allow', reason: '完全访问' };
   // ask_user_question 是 Desktop 自带的纯 UI 提问工具，无文件/命令副作用，任何模式放行。
   if (tool === 'ask_user_question') return { action: 'allow', reason: 'Desktop 提问组件，无副作用' };
-  if (!builtin) return { action: mode === 'plan' ? 'deny' : 'ask', reason: '扩展或未知工具，无法确认副作用' };
+  // 工作区只是默认范围，不是硬边界：扩展/未知工具在所有非完全访问模式下都走审批，由用户决定
+  // （plan 回合同样有 ctx.ui.select 审批出口；2026-12-03 实报 create_goal 在 plan 被当未知工具硬拒）。
+  if (!builtin) return { action: mode === 'fullAccess' ? 'allow' : 'ask', reason: '扩展或未知工具，无法确认副作用' };
   if (!readers.has(tool) && !writers.has(tool)) return { action: mode === 'plan' ? 'deny' : 'ask', reason: '命令可能修改文件、联网或启动其他程序' };
   let target, root;
   try { target = resolveTarget(cwd, input.path ?? '.'); root = fs.realpathSync(cwd); }
   catch (e) { return { action: 'deny', reason: e.message }; }
   const relative = path.relative(root, target);
   const inside = relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
-  const sensitive = target.split(path.sep).some(p => /^(\.env(?:\..*)?|\.git|\.pi|\.ssh|\.aws|\.gnupg|\.codex|\.npmrc|\.netrc|auth\.json|credentials(?:\.json)?|AGENTS\.md)$/i.test(p));
+  const sensitive = target.split(path.sep).some(p => /^(\.env(?:\..*)?|\.git|\.pi|\.ssh|\.aws|\.gnupg|\.codex|\.npmrc|\.netrc|auth\.json|credentials(?:\.json)?)$/i.test(p)); // AGENTS.md 是说明文件而非执行配置，读取不拦
   const write = writers.has(tool);
   if (mode === 'plan' && write) return { action: 'deny', reason: '计划模式不允许修改文件', target };
-  if (!inside || sensitive) return { action: mode === 'plan' ? 'deny' : 'ask', reason: inside ? '敏感文件或执行配置' : '目标位于项目目录之外', target };
+  // 项目外/敏感路径：写工具在 plan 下仍拒绝（规划回合不落盘）；只读工具在所有非完全访问模式下走审批，
+  // 授权后同一目标本会话不再重复问（index.mjs approvedTargets）。
+  if (!inside || sensitive) return { action: mode === 'plan' && write ? 'deny' : 'ask', reason: inside ? '敏感文件或执行配置' : '目标位于项目目录之外', target };
   if (!write) return { action: 'allow', reason: '项目内只读操作', target };
   return { action: mode === 'autoEdit' ? 'allow' : 'ask', reason: mode === 'autoEdit' ? '自动编辑项目文件' : '修改文件前需要确认', target };
 }

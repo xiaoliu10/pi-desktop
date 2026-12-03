@@ -110,11 +110,34 @@ export class SettingsService {
     let ai:any={};try{ai=readJson(this.settingsPath());}catch(e){diagnostics.push(String((e as Error).message));}
     const resources=this.resources(cwd),mcp:McpServerRow[]=[];
     for(const {root,scope}of this.roots(cwd)){const file=path.join(root,'mcp.json');try{const cfg=this.mcpMigrate(file);const seen=new Set<string>();const target=(c:any)=>c.command?path.basename(String(c.command)):(()=>{try{const url=new URL(c.url);return url.origin+url.pathname;}catch{return 'URL 无效';}})();for(const[name,c]of Object.entries(cfg.mcpServers||{}) as [string,any][]){seen.add(name);if(!object(c)){diagnostics.push(`MCP ${name} 配置无效`);continue;}mcp.push({id:hash(file+'\0'+name),name,scope,transport:c.command?'stdio':'Streamable HTTP',target:target(c),enabled:c.enabled!==false,path:file,revision:revision(file)});}}catch(e){diagnostics.push(`${file}：${(e as Error).message}`);}}
-    const prefs=this.preferences(),sessions=this.host.index.scan(),paths=[...new Set([...prefs.projects.map(p=>p.path),...sessions.map(s=>s.cwd)].map(canonical))];
+    const prefs = this.preferences();
+    const normalized = new Map<string, string>();
+    const normalize = (p: string) => {
+      const cached = normalized.get(p);
+      if (cached !== undefined) return cached;
+      const resolved = canonical(p);
+      normalized.set(p, resolved);
+      return resolved;
+    };
+    // Preserve saved order and the first registered name for paths that resolve to the same directory.
+    const projectsByPath = new Map<string, SettingsSnapshot['projects'][number]>();
+    for (const project of prefs.projects) {
+      const p = normalize(project.path);
+      if (!projectsByPath.has(p)) {
+        projectsByPath.set(p, { path: p, name: project.name || path.basename(p), registered: true, exists: fs.existsSync(p), sessions: 0 });
+      }
+    }
+    for (const session of this.host.index.scan()) {
+      const p = normalize(session.cwd);
+      const row = projectsByPath.get(p);
+      if (row) row.sessions++;
+      else projectsByPath.set(p, { path: p, name: path.basename(p), registered: false, exists: fs.existsSync(p), sessions: 1 });
+    }
+    const projects = [...projectsByPath.values()];
     // 内置 desktop-subagent 已全删（2026-10-18，用户二选一）：这里只列仍然内置的
     // 三个扩展。子代理能力由用户自选扩展提供，设置页用只读状态 IPC 展示。
     const loadedExtensions=[path.join(this.policyDir,'index.mjs'),path.join(this.policyDir,'mcp-bridge.mjs'),path.join(this.policyDir,'..','desktop-ask','index.mjs'),path.join(this.policyDir,'..','desktop-memory','index.mjs')].map(p=>path.resolve(p)).filter(p=>fs.existsSync(p));
-    return {preferences:prefs,ai:{defaultProvider:String(ai.defaultProvider||''),defaultModel:String(ai.defaultModel||''),defaultThinkingLevel:String(ai.defaultThinkingLevel||'off'),autoCompact:ai.compaction?.enabled!==false,retry:ai.retry?.enabled!==false,codemode:Array.isArray(ai.defaultTools)&&(ai.defaultTools as unknown[]).includes('+codemode'),revision:revision(this.settingsPath())},resources,mcp,mcpRevisions:Object.fromEntries(this.roots(cwd).map(r=>[r.scope,revision(path.join(r.root,'mcp.json'))])),diagnostics,projects:paths.map(p=>({path:p,name:prefs.projects.find(x=>canonical(x.path)===p)?.name||path.basename(p),registered:prefs.projects.some(x=>canonical(x.path)===p),exists:fs.existsSync(p),sessions:sessions.filter(s=>canonical(s.cwd)===p).length})),loadedExtensions};
+    return {preferences:prefs,ai:{defaultProvider:String(ai.defaultProvider||''),defaultModel:String(ai.defaultModel||''),defaultThinkingLevel:String(ai.defaultThinkingLevel||'off'),autoCompact:ai.compaction?.enabled!==false,retry:ai.retry?.enabled!==false,codemode:Array.isArray(ai.defaultTools)&&(ai.defaultTools as unknown[]).includes('+codemode'),revision:revision(this.settingsPath())},resources,mcp,mcpRevisions:Object.fromEntries(this.roots(cwd).map(r=>[r.scope,revision(path.join(r.root,'mcp.json'))])),diagnostics,projects,loadedExtensions};
   }
   saveAi(value:SettingsSnapshot['ai']) {if(!value||!['off','minimal','low','medium','high','xhigh','max'].includes(value.defaultThinkingLevel)||typeof value.autoCompact!=='boolean'||typeof value.retry!=='boolean'||typeof value.defaultProvider!=='string'||typeof value.defaultModel!=='string'||value.defaultProvider.length>200||value.defaultModel.length>200)throw new Error('AI 设置无效');mergeJson(this.settingsPath(),p=>{for(const k of ['defaultProvider','defaultModel']as const){if(value[k].trim())p[k]=value[k].trim();else delete p[k];}p.defaultThinkingLevel=value.defaultThinkingLevel;p.compaction={...p.compaction,enabled:value.autoCompact};p.retry={...p.retry,enabled:value.retry};},value.revision); }
   setCodemode(enabled:boolean) {

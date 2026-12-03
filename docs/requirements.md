@@ -301,6 +301,23 @@
 
 **回归触发**：改 `extensions/desktop-policy/index.mjs` 的 `syncToolsForMode`、`backend.ts` launch 参数；pi 工具 allowlist 语义变化。
 
+### R-plan-06　工作区只是默认范围：项目外读取与扩展工具走审批，不做硬拦截
+
+**需求**：2026-12-03 实报——在 plan 回合里 `read('~/.pi/agent/AGENTS.md')` 被硬拒「目标位于项目目录之外」、`create_goal`/`get_goal` 被当「扩展或未知工具」直接拒绝，而同会话 `bash` 却能读写家目录任意路径：两个策略面不一致，紧急排障（清理误装的关机 LaunchAgent）时连只读复核都做不了。工作区应是**默认范围**而非强制边界：所有非完全访问模式下，项目外/敏感路径的**只读**访问与扩展/未知工具一律改为走既有审批卡（允许 / 始终允许本项目 / 完全访问 / 拒绝 / 自定义指引），由用户授权；授权后同会话同一目标不再重复问。
+
+**验收**：
+- `classify()`：`plan` 下只读工具访问项目外路径 → `ask`（不再 `deny`）；`ask`/`autoEdit` 下同样 `ask`；`fullAccess` 放行。写工具在 `plan` 下对项目外/敏感路径**仍 `deny`**（规划回合不落盘，且不弹审批）。
+- 扩展/未知工具（`!builtin`，如 `create_goal`/`get_goal`/`session_handoff`）在 `plan`/`ask`/`autoEdit` 下 → `ask`；`fullAccess` → `allow`。
+- `AGENTS.md` 移出敏感名单（它是说明文件不是执行配置），项目内读取在四种模式均 `allow`；`.env*`、`.git`、`.pi`、`.ssh`、`.aws`、`.gnupg`、`.codex`、`.npmrc`、`.netrc`、`auth.json`、`credentials*` 仍为敏感。
+- 审批通过的只读调用写入 `desktop-policy-audit`（`decision: allow`）；plan 会话里项目外写直接 `block`、不调用 `ctx.ui.select`。
+- 敏感正则不得含空分支（`(...|)` 会让 `split` 产生的空段命中，导致所有路径被误判敏感——本次实现过程中实际踩到并修复）。
+
+**状态**：满足（本地）。
+
+**回归触发**：改 `extensions/desktop-policy/policy.mjs` 的 `classify`（敏感正则、plan 分支）、`index.mjs` 的审批选项与 `approvedTargets`；新增模式或改变「始终允许本项目」语义时重跑 `tests/pi-access-policy.test.ts`、`tests/desktop-policy.test.ts`。
+
+---
+
 ---
 
 ## 桌面界面域（ui）
@@ -322,6 +339,18 @@
 **状态**：已实现，待发版。
 
 **回归触发**：修改 Sidebar、TopBar 或侧栏布局时，运行 `tests/sidebar-toggle.browser.cjs` 检查完整的折叠与展开过程。
+
+### R-ui-04　快捷键页独立读取偏好，设置快照按项目一次聚合
+
+**需求**：打开、刷新或保存快捷键时，只读取 Desktop 偏好。设置快照按目录归并会话计数，避免会话增多时阻塞设置页和主进程。
+
+**验收**：
+- 完整设置快照持续未返回时，快捷键页仍可显示实际保存的绑定、录入新绑定并即时更新全局快捷键。手动刷新读回磁盘上的绑定。
+- 每次快照对相同输入路径只做一次目录规范化来聚合项目。符号链接别名归入同一目录，保留已登记项目的顺序和首个登记名称，失效目录仍标为失效。
+
+**状态**：已实现，待发版。
+
+**回归触发**：改设置页数据加载、偏好 IPC 或项目汇总时，运行 `tests/shortcuts-loading.browser.cjs` 与 `tests/settings-snapshot-performance.test.ts`。
 
 ## 渲染域（render）
 
@@ -494,6 +523,34 @@
 **回归触发**：改 `WorkbenchPanel.tsx`（files 渲染分支）、`workbench.css` 预览样式、`openLocalFile` IPC 面；react/CSP 策略变化（sandbox iframe 行为）。
 
 ---
+
+### R-collab-04　plan 收窄的工具表跨重启恢复
+
+**需求**：会话被 plan 收窄（Orchestrator 编排或计划模式）后，无论进程重启、运行中切模式还是切换模型，工具表都能恢复到收窄前的完整集合。
+
+**验收**：
+- 收窄时把收窄前工具表持久化到 transcript（desktop-plan-loadout 条目，不发给 LLM）。重启后 session_start 在执行模式下从快照恢复；运行中经模式文件切离 plan 时同样恢复。
+- 恢复过的快照不重复应用（desktop-plan-restored 标记）。plan 模式下重启不把重放的收窄集误存为新快照。
+- 存量旧会话（无快照条目）按 plan 收窄签名自愈：系统消息 toolsAdded 含 desktop_update_plan 且 toolsRemoved 非空时，把仍注册的被移除工具加回 active 集。
+- 任何模式都不再传 --tools 硬白名单（含 plan 冷启动）：pi 的 --tools 是进程级 allowlist，排除的内置工具无法恢复。plan 只读边界由策略扩展收窄 active 集承担，grep/find/ls 在收窄集内按名字激活（pi 1.7 默认 active 集不含它们）。
+
+**状态**：已实现，待发版。
+
+**回归触发**：改 desktop-policy 收窄/恢复逻辑或 backend --tools 参数时，运行 `tests/plan-loadout-restore.test.ts`、`tests/plan-tool-modes.test.ts`、`tests/rpc-full-args-smoke.mjs`。
+
+### R-collab-04　plan 收窄的工具表跨重启恢复
+
+**需求**：会话被 plan 收窄（Orchestrator 编排或计划模式）后，无论进程重启、运行中切模式还是切换模型，工具表都能恢复到收窄前的完整集合。
+
+**验收**：
+- 收窄时把收窄前工具表持久化到 transcript（desktop-plan-loadout 条目，不发给 LLM）。重启后 session_start 在执行模式下从快照恢复；运行中经模式文件切离 plan 时同样恢复。
+- 恢复过的快照不重复应用（desktop-plan-restored 标记）。plan 模式下重启不把重放的收窄集误存为新快照。
+- 存量旧会话（无快照条目）按 plan 收窄签名自愈：系统消息 toolsAdded 含 desktop_update_plan 且 toolsRemoved 非空时，把仍注册的被移除工具加回 active 集。
+- 任何模式都不再传 --tools 硬白名单（含 plan 冷启动）：pi 的 --tools 是进程级 allowlist，排除的内置工具无法恢复。plan 只读边界由策略扩展收窄 active 集承担，grep/find/ls 在收窄集内按名字激活（pi 1.7 默认 active 集不含它们）。
+
+**状态**：已实现，待发版。
+
+**回归触发**：改 desktop-policy 收窄/恢复逻辑或 backend --tools 参数时，运行 `tests/plan-loadout-restore.test.ts`、`tests/plan-tool-modes.test.ts`、`tests/rpc-full-args-smoke.mjs`。
 
 ## 会话协作域（collaboration）
 

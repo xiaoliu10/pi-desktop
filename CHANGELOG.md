@@ -13,6 +13,20 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 - 可以把独立的子代理工作交给你本机的 Antigravity CLI。打开「设置 → 子代理 → 优先使用本机 Antigravity 子代理」后，没有点名具体 agent 的委托会先走官方 ACP 接口。CLI 缺失、启动失败、非零退出或超时时，同一任务会由普通 Pi 子代理重跑，并在结果里说明已回退。已完成的答案原样保留，你主动停止的任务不会重试。显式点名的 agent（如 code-reviewer）始终走原路径。权限请求按会话访问模式处理：完全访问直接批准，变更前确认弹桌面审批卡片，自动编辑只放行工作目录内的编辑。登录完全由 CLI 自己管理——Desktop 不发起登录、不读取凭据、不做账号池。runner 改用 Desktop 自带的 node（Windows 下为 node.exe）加脚本参数启动，不依赖 PATH 上的 node 或 .cjs 可执行位，安装路径含空格也能正常运行。子代理面板现在能在运行期间实时显示 agent 的流式文本，完成后显示完整答案。停止运行会终止 agent 的整棵进程树（含它自己拉起的辅助进程）；自动编辑权限先解析符号链接再裁决，指向工作目录外的编辑一律弹审批。
 
+## [0.1.63] - 2026-12-03
+
+### English
+
+- Tool loadouts narrowed by plan mode now survive process restarts. The pre-narrow set is persisted to the session transcript and restored on startup or when the mode leaves plan, including self-healing for sessions recorded by older versions. Plan launches no longer pass a `--tools` hard whitelist, so switching the access mode back re-registers write tools.
+- Keyboard shortcuts load directly from Desktop preferences when opening, saving, or refreshing the page. Settings snapshots group sessions by project in a single pass to keep settings responsive with large session histories.
+- The project folder is now the default scope, not a hard wall. In every mode except full access, reading a file outside the project (or a sensitive one) and calling extension tools such as `create_goal` ask for approval instead of being refused outright — including in plan mode, which previously could not even read `~/.pi/agent/AGENTS.md`. Approving once keeps working for the same target in that session. Writes in plan mode are still refused without asking. `AGENTS.md` is no longer treated as sensitive configuration.
+
+### 中文
+
+- plan 收窄的工具表现在能跨进程重启恢复：收窄前集合持久化进会话转录，启动或切离 plan 时恢复；旧版记录的会话按收窄签名自愈。plan 启动不再传 --tools 硬白名单，切回执行模式即可恢复写工具。
+- 打开、保存或刷新快捷键页时直接读取 Desktop 偏好。设置快照改为一次性按项目汇总会话，避免大量历史会话拖慢设置页。
+- 项目目录现在是默认范围而不是硬边界。除完全访问外的所有模式下，读取项目外或敏感文件、调用 `create_goal` 等扩展工具都会先弹审批而不是直接拒绝——计划模式也一样（此前在计划模式里连 `~/.pi/agent/AGENTS.md` 都读不了）。允许一次后同会话同一目标不再重复询问；计划模式下的写操作仍然直接拒绝、不弹审批。`AGENTS.md` 不再被当作敏感配置。
+
 ## [0.1.62] - 2026-12-02
 
 ### English
