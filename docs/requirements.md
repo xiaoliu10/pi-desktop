@@ -381,6 +381,21 @@
 
 **回归触发**：改设置页数据加载、偏好 IPC 或项目汇总时，运行 `tests/shortcuts-loading.browser.cjs` 与 `tests/settings-snapshot-performance.test.ts`。
 
+### R-ui-05　模型配置页必须支持滚动
+
+**需求**：模型配置页在头部区块（默认项 / 项目编排配对 / 全局编排）较高时允许整页滚动；供应商列表与模型明细各自内部滚动，长列表不被压缩到不可读。
+
+**背景**：用户实测整页滚不动、master-detail 被压成一小条。根因是 `.pi-settings__content--fill { overflow: hidden }` 覆盖了基础 `overflow-y: auto`，头部又是 `flex-shrink: 0` 全高。
+
+**验收**：
+- 模型配置页 `overflow-y: auto`；头部 + 列表超出视口时整页可滚到底。
+- `.pi-models-split` 有确定高度上限（`clamp(420px, 62vh, 1000px)`），不随内容撑开（openrouter 数百个模型也不会把页面拉成几千像素），两栏内部滚动。
+- 点击列表底部供应商后明细仍可见，不需要滚回页顶（focus scroll-into-view 的小幅位移可接受）。
+
+**状态**：已实现，待发版。
+
+**回归触发**：改 `settings.css` 的 content--fill / models-split 布局时，运行 `tests/models-settings-scroll.browser.cjs` 与 `tests/models-split-adaptive.browser.cjs`。
+
 ## 渲染域（render）
 
 ### R-render-01　长会话流式输出不卡顿

@@ -387,12 +387,13 @@
   }
 }
 
-/* 模型页自适应：内容区不整页滚动，master-detail 填满可视高度、两栏各自独立滚动——
-   点列表底部的供应商时，右侧模型列表始终在可视区内，不需要回滚到页顶。 */
+/* 模型页自适应：master-detail 两栏各自独立滚动，点列表底部的供应商时右侧模型列表
+   始终在可视区内。头部区块（默认项 / 项目编排配对 / 全局编排）可能很高，内容区必须
+   允许整页滚动——旧版 overflow:hidden 会把 master-detail 压成一条且整页滚不动。 */
 .pireplica .pi-settings__content--fill {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow-y: auto;
   padding-bottom: 34px;
 }
 
@@ -401,16 +402,19 @@
 }
 
 .pireplica .pi-settings__content--fill .pi-settings__block--fill {
-  flex: 1;
+  flex: 0 0 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  margin-bottom: 0;
+  margin-bottom: 24px;
 }
 
+/* split 必须有确定高度上限：不给高度时它会按内容撑开（openrouter 有数百个模型，
+   页面会被拉成几千像素），两栏的内部滚动也就失效。62vh 兼顾长列表与短窗口。 */
 .pireplica .pi-settings__content--fill .pi-models-split {
-  flex: 1;
+  flex: 0 0 auto;
   min-height: 0;
+  height: clamp(420px, 62vh, 1000px);
 }
 
 /* 模型配置：左供应商列表 + 右模型明细（参考 ZCode 的 master-detail 交互）。 */

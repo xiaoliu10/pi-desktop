@@ -41,15 +41,17 @@ async (page) => {
   });
   await page.locator('.pi-models-split__nav').waitFor();
 
-  // 1) 布局自适应：内容区不整页滚动（fill 模式），split 填满剩余可视高度
+  // 1) 布局自适应：内容区允许整页滚动（头部区块高时必须能滚，见 R-ui-05），
+  //    split 用 62vh 的确定高度保住两栏内部滚动；本 fixture 无头部区块，页面不应溢出。
   const layout = await page.evaluate(() => {
     const content = document.querySelector('.pi-settings__content');
     const split = document.querySelector('.pi-models-split');
     const cs = getComputedStyle(content);
     return { fillClass: content.className.includes('pi-settings__content--fill'), overflow: cs.overflowY, display: cs.display, splitH: split.getBoundingClientRect().height, innerH: window.innerHeight };
   });
-  assert(layout.fillClass && layout.overflow === 'hidden' && layout.display === 'flex', `content fill layout: ${JSON.stringify(layout)}`);
-  assert(layout.splitH > 400, `split fills viewport height (${layout.splitH}px @ ${layout.innerH}px window)`);
+  assert(layout.fillClass && layout.overflow === 'auto' && layout.display === 'flex', `content fill layout: ${JSON.stringify(layout)}`);
+  assert(layout.splitH > 400, `split keeps a usable height (${layout.splitH}px @ ${layout.innerH}px window)`);
+  assert(layout.splitH <= 1000, `split height is capped so detail scrolls internally (${layout.splitH}px)`);
 
   // 2) 点击供应商列表最底部一项：右侧模型列表当场可见（无需任何页面滚动）
   await page.locator('.pi-models-split__nav button', { hasText: 'xAI' }).click();
@@ -74,7 +76,9 @@ async (page) => {
   assert(after.detailTitle === 'xAI', `detail shows clicked provider: ${after.detailTitle}`);
   assert(after.detailModelCount === 3, `detail shows its 3 models (got ${after.detailModelCount})`);
   assert(after.detailOverflow === 'auto', 'detail pane scrolls independently');
-  assert(after.pageScrolled === 0, `page itself did not scroll (top=${after.pageScrolled})`);
+  // 页面允许滚动后，点击列表项会触发浏览器 focus 的 scroll-into-view（本 fixture 实测 2px）。
+  // 真正的不变量是「不需要滚回页顶才能看到明细」——容差小于一行导航高度，明细可见性由下方断言保证。
+  assert(after.pageScrolled < 24, `page did not jump to the top/bottom (top=${after.pageScrolled})`);
   assert(after.detailTopInViewport, `detail pane top visible in viewport (top=${Math.round(after.detailTopInViewport ? 1 : 0)})`);
   assert(after.firstVisible, 'first model row fully visible right after clicking the bottom provider');
 
