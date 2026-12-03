@@ -4,14 +4,14 @@
 
 - The model catalog now refreshes itself when model configuration changes on disk (for example a project-level provider added by your router, or a provider sign-in from the pi CLI). Orchestrator pair pickers and model lists show new models without clicking "Refresh model catalog".
 - The model settings page now scrolls. With the defaults and Orchestrator sections taking vertical space, the provider list and the model detail pane each scroll independently instead of being squeezed into an unreadable strip.
-- Orchestration stays out of your way: the role-switch timeline is no longer rendered in the conversation, and the access-mode menu keeps showing the mode you chose instead of flipping to plan mode during the planner phase.
+- Orchestration stays out of your way: the role-switch timeline is no longer rendered, and the internal planner/executor phases no longer change your access mode at all. Choosing full access keeps full access for the whole task instead of silently dropping to plan mode (which narrowed the tool list and asked for approval on every extension tool). The planner still only investigates and writes the checklist - that discipline now comes from an invisible role instruction, not from your permission settings. If you choose plan mode yourself, the usual plan-then-approve-then-execute flow is unchanged.
 - "Always allow for this project" now actually sticks for extension and MCP tools, so switching out of full access no longer asks the same approval over and over.
 
 ### 中文
 
 - 模型配置在磁盘上被改写后（例如路由工具新增项目级 provider、pi CLI 登录提供商），模型目录现在会自动刷新。Orchestrator 配对下拉与模型列表无需再点「刷新模型目录」即可看到新模型。
 - 模型配置页现在支持滚动。默认项与 Orchestrator 区块占用较多高度时，供应商列表与模型明细各自独立滚动，不再被压缩成难以阅读的一条。
-- 编排不再打扰你：对话里不再展示「角色切换时间线」，访问模式菜单始终显示你选择的模式，不会在规划阶段被切成「计划模式」。
+- 编排不再打扰你：对话里不再展示「角色切换时间线」，内部的规划/执行相位也不再改动你的访问模式。选了完全访问就全程完全访问，不会被静默降级成计划模式（那会收窄工具表、并对每个扩展工具反复弹审批）。规划者依然只做调查与写清单——这条纪律改由不可见的角色守则承担，不再动用你的权限设置。你自己选计划模式时，「规划 → 批准 → 执行」流程保持不变。
 - 「始终允许本项目」对扩展与 MCP 工具真正生效，切出完全访问后不再被同一个审批反复追问。
 
 ## [0.1.63] - 2026-12-03

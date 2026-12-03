@@ -579,6 +579,22 @@
 
 **回归触发**：改 ChatView 编排展示或 AccessModeMenu 取值时，运行 `tests/orchestrator-transparency.browser.cjs`、`tests/access-mode-display.test.ts`、`tests/orchestrator-continuation.test.ts`。
 
+### R-collab-06　编排相位不改写用户的访问模式
+
+**需求**：双模型编排的内部相位（规划/执行/复核/接管）对用户完全透明，**不得改写用户选定的访问模式**。用户实报：内部切「计划模式」会让策略扩展收窄工具表并对扩展工具弹审批，完全访问被静默降级，出现大量权限确认交互。
+
+**验收**：
+- 用户未选计划模式（ask/autoEdit/fullAccess）时，整个编排任务期间 mode 控制文件与 run.accessMode 恒等于用户选定的模式；采集整段事件流不得出现 plan。
+- 用户自己选计划模式时保留原流程：规划只读 → 用户批准计划 → 按批准的执行权限实施 → 收口回到 plan。
+- 规划者的只读纪律由随会话注入的角色守则（ORCHESTRATOR_GUIDANCE，systemPrompt，用户不可见）承担：只读调查、把实施写进清单交执行者、不自己改文件；接管指令时才亲自实施。它是行为约定，不是权限边界。
+- 规划相位不再收窄用户工具表（write 等仍在），因此不会连带触发权限审批。
+
+**状态**：已实现，待发版。
+
+**回归触发**：改 backend 的编排相位/权限联动或 ORCHESTRATOR_GUIDANCE 时，运行 tests/orchestrator-integration.test.ts（含「相位不碰非 plan 用户权限」「plan 用户保留批准流程」「纯问答不收窄工具且注入守则」）。
+
+**回归**：tests/orchestrator-integration.test.ts 19 项（真实 bundled pi + 本地双模型）；事件流全量采集 accessMode，瞬时切换也逃不掉。
+
 ## 会话协作域（collaboration）
 
 ### R-render-09　/skill 命令消息不出现重复气泡，展开全文默认折叠
