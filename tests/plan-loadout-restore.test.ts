@@ -112,6 +112,21 @@ describe('plan loadout 跨重启恢复', () => {
     expect(proc.calls.setActiveTools.at(-1)).toEqual(expect.arrayContaining(['bash', 'edit', 'write']));
   });
 
+  it('真实转录形态：后续签名条目是扩展重注册 diff（removed 不含写工具），仍须找回更早被收窄的 bash', () => {
+    // 本缺陷活体会话的实测形态：pi 记录增量 diff，最后一条匹配签名的系统消息
+    // 的 removed 只有 read/create_goal 等（扩展重注册），bash/edit/write 在更早条目被移除。
+    process.env.PI_DESKTOP_PERMISSION = 'fullAccess';
+    const entries: Entry[] = [
+      { type: 'message', message: { role: 'system', toolsAdded: [{ name: 'read' }, { name: 'bash' }, { name: 'edit' }, { name: 'write' }, { name: 'desktop_update_plan' }] } },
+      { type: 'message', message: { role: 'system', toolsAdded: [{ name: 'read' }, { name: 'desktop_update_plan' }], toolsRemoved: [{ name: 'bash' }, { name: 'edit' }, { name: 'write' }] } },
+      { type: 'message', message: { role: 'system', toolsAdded: [{ name: 'read' }, { name: 'desktop_update_plan' }, { name: 'create_goal' }], toolsRemoved: [{ name: 'read' }, { name: 'desktop_update_plan' }] } },
+    ];
+    const proc = makePi(['read', 'desktop_update_plan', 'create_goal'], entries);
+    desktopPolicy(proc.pi);
+    proc.handlers.session_start({ reason: 'startup' }, ctxOf(entries));
+    expect(proc.calls.setActiveTools.at(-1)).toEqual(expect.arrayContaining(['bash', 'edit', 'write']));
+  });
+
   it('恢复标记之后的快照不再重复应用', () => {
     process.env.PI_DESKTOP_PERMISSION = 'fullAccess';
     const entries: Entry[] = [
