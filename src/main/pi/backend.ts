@@ -27,7 +27,7 @@ import { subagentAsyncRoot } from './subagent-snapshots';
 import { loadContinuations, recordContinuation, resolveContinuation, saveContinuations } from './session-continuations';
 import { OrchestratorMachine, PLAN_TOOL_NAME } from './orchestrator';
 import { readEffectiveOrchestratorPair, readProjectOrchestratorPair } from './settings-service';
-import { isOrchestratorPair, type OrchestratorPair } from '../../shared/orchestrator';
+import { isOrchestratorPair, ORCHESTRATOR_GUIDANCE, type OrchestratorPair } from '../../shared/orchestrator';
 /** prompt 出栈前登记的图片 sidecar：pi 的 queue_update 只回文本，权威队列到达后
  *  按 文本+behavior+出现次序 把图接回。at 用于过期清理（暂存一直未被任何 queue_update
  *  确认 = pi 已直接分发或丢弃该项，不能再把图配给后来同文本的纯文本排队项）。 */
@@ -508,9 +508,13 @@ export class PiBackend {
       ...agyArgs,
       // 调度守则随 desktop-schedule 扩展注入：用户要「定时干活」时引导模型用 desktop_schedule，
       // 而不是在会话里 sleep 等待（会话退出即丢失；与扩展共存亡，缺失时不注入）。
-      ...(scheduleArgs.length
-        ? ['--append-system-prompt', [input.systemPrompt, SCHEDULE_GUIDANCE].filter(Boolean).join('\n')]
-        : input.systemPrompt ? ['--append-system-prompt', input.systemPrompt] : []),
+      ...(() => {
+        // 编排角色守则：相位与用户权限解耦后，规划者的只读纪律由守则承担（行为约定，
+        // 不是权限边界）。与调度守则一样随会话注入，用户不可见。
+        const appended = [input.systemPrompt, scheduleArgs.length ? SCHEDULE_GUIDANCE : undefined,
+          input.orchestrator ? ORCHESTRATOR_GUIDANCE : undefined].filter(Boolean).join('\n');
+        return appended ? ['--append-system-prompt', appended] : [];
+      })(),
       // 任务清单（desktop_update_plan）全模式可用：用户 2026-10-18 要求「所有模式都能建
       // 清单」——此前只 plan 模式注入，普通模式切进来后侧栏「进程」区块直接空掉，看起来
       // 像功能坏了（真实原因是工具没注入）。plan 模式仍是只读工具 + ask_user_question +
@@ -539,7 +543,7 @@ export class PiBackend {
       if (!rpcLogReady) { try { fs.mkdirSync(piLogDir, { recursive: true }); rpcLogReady = true; } catch { return; } }
       fs.appendFile(rpcLogPath, `[${new Date().toISOString()}] ${String(message)}\n`, () => { /* 落盘失败不影响主流程 */ });
     });
-    const view: PiRun = { ...(key !== fileKey(input.file) ? {historyKey:fileKey(input.file)} : {}), firstPromptModel: this.firstPromptModels.get(key), sidecarOf: input.sidecarOf, accessMode: input.permission, ...(input.orchestrator ? { orchestratorPair: input.orchestrator } : {}), executionMode: input.permission === 'plan' ? input.executionMode ?? 'ask' : input.permission, key, generation, cwd: input.cwd, file: input.file, status: 'starting', models: [], commands: [], pending: 0 };
+    const view: PiRun = { ...(key !== fileKey(input.file) ? {historyKey:fileKey(input.file)} : {}), firstPromptModel: this.firstPromptModels.get(key), sidecarOf: input.sidecarOf, accessMode: input.permission, ...(input.orchestrator ? { orchestratorPair: input.orchestrator } : {}), executionMode: input.permission === 'plan' ? input.executionMode ?? 'ask' : input.permission, ...(input.orchestrator ? { userMode: input.permission } : {}), key, generation, cwd: input.cwd, file: input.file, status: 'starting', models: [], commands: [], pending: 0 };
     const run: Running = { projectOverride: !!(this.dataDir && input.orchestrator && readProjectOrchestratorPair(this.dataDir, input.cwd)), activity: 0, eventCount: 0, lastEventAt: Date.now(), promptSequence: 0, retryUncertain: false, stopUnconfirmed: false, retry: undefined!, retryReady: false, deferredQueue: [], stopEpoch: 0, policyReady: false, thirdPartyAsk: thirdPartyAsk.detected, outputPerformance: new OutputPerformanceTracker(generation), client, view, input, dialogs: new Map(), queueImages: [], ...(input.orchestrator ? { orchestrator: { machine: new OrchestratorMachine(input.orchestrator), planToolCalls: 0, userMode: input.permission } } : {}) };
     run.retry = new RetryGroups(state => {
       view.retryGroup = state;
@@ -1143,8 +1147,12 @@ export class PiBackend {
     if (startsGroup && run.orchestrator) {
       const epoch = run.stopEpoch;
       run.orchestrator.awaitingRevision = undefined;
-      await this.setEffectiveMode(key, 'plan');
-      if (this.active.get(key) !== run || run.stopEpoch !== epoch) throw new Error('编排任务已停止');
+      // 编排相位不得改写用户的访问模式（用户实报：内部切 plan 会让策略扩展收窄工具表并
+      // 对扩展工具弹审批，完全访问被静默降级）。只有用户自己选了计划模式才走 plan 流程。
+      if (run.orchestrator.userMode === 'plan') {
+        await this.setEffectiveMode(key, 'plan');
+        if (this.active.get(key) !== run || run.stopEpoch !== epoch) throw new Error('编排任务已停止');
+      }
       const task = run.orchestrator.machine.begin(`${run.view.key}-${run.promptSequence}`);
       run.orchestrator.taskId = task.taskId; run.orchestrator.planToolCalls = 0; run.orchestrator.dispatching = false;
       try {
@@ -1674,7 +1682,7 @@ export class PiBackend {
       try {
         if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch || run.view.generation !== generation) return;
         const executionMode = o.userMode === 'plan' ? run.view.executionMode ?? 'ask' : o.userMode;
-        if (run.view.accessMode !== executionMode) { await this.setEffectiveMode(run.view.key, executionMode); if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch) return; }
+        if (o.userMode === 'plan' && run.view.accessMode !== executionMode) { await this.setEffectiveMode(run.view.key, executionMode); if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch) return; }
         if (run.view.status !== 'idle') return;
         ++run.promptSequence;
         run.retryEntryId = undefined;
@@ -1726,7 +1734,10 @@ export class PiBackend {
       // 阶段 ↔ 权限联动（设计 §4.4：用户选定的访问模式是上限）：执行/接管阶段恢复用户批准的
       // 执行权限（写工具由策略扩展同步恢复），规划/复核阶段回到只读 plan。
       // 接管阶段角色仍是 planner，但它在亲自执行剩余项，必须与 executor 同权限。
-      const wantMode: AccessMode = next.phase === 'executing' || next.phase === 'diagnosing' ? executionMode : 'plan';
+      // 用户未选计划模式时，相位与权限彻底解耦：内部规划/复核不再降级用户权限，
+      // 规划者的只读纪律由随会话注入的角色守则（ORCHESTRATOR_GUIDANCE）承担。
+      const wantMode: AccessMode = o.userMode !== 'plan' ? o.userMode
+        : next.phase === 'executing' || next.phase === 'diagnosing' ? executionMode : 'plan';
       if (run.view.accessMode !== wantMode) { await this.setEffectiveMode(run.view.key, wantMode); if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch) return; }
       await this.applyRole(run, next.activeRole);
       if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch || run.view.generation !== generation) return;
@@ -1756,6 +1767,8 @@ export class PiBackend {
   async setAccessMode(key: string, mode: AccessMode): Promise<PiRun> {
     const run = this.get(key), o = run.orchestrator;
     if (o?.dispatching || (o?.taskId && !['done','blocked','cancelled'].includes(o.machine.task(o.taskId)?.phase ?? ''))) throw new Error('请先完成或停止编排任务，再切换权限');
+    // 模式菜单显示用户的选择而非编排相位：先写 view 再走内部相位切换。
+    run.view.userMode = o ? mode : undefined;
     const result = await this.setEffectiveMode(key, mode);
     if (o) o.userMode = mode;
     return result;
@@ -1843,6 +1856,7 @@ export class PiBackend {
       run.input.orchestrator = undefined;
       run.view.orchestratorPair = undefined;
       run.view.orchestrator = undefined;
+      run.view.userMode = undefined;
       this.emit({ type: 'run', run: { ...run.view } });
     }
     return { ...run.view };

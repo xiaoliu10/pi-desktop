@@ -38,7 +38,7 @@ async function harness(script: Script, holdExecutor?: Promise<void>, persisted =
   roots.push(root);
   const agent = path.join(root, 'agent'); const project = path.join(root, 'project'); const owned = path.join(agent, 'sessions', 'desktop');
   fs.mkdirSync(project, { recursive: true }); fs.mkdirSync(owned, { recursive: true });
-  const requests: Array<{ model: string; lastRole: string; turn: number; tools: string[]; firstUser: string }> = [];
+  const requests: Array<{ model: string; lastRole: string; turn: number; tools: string[]; firstUser: string; system: string }> = [];
   const turnCounter: Record<string, number> = {};
   server = http.createServer(async (req, res) => {
     let raw = ''; for await (const c of req) raw += c;
@@ -47,7 +47,8 @@ async function harness(script: Script, holdExecutor?: Promise<void>, persisted =
     if (turnStart) turnCounter[body.model] = (turnCounter[body.model] ?? 0) + 1;
     const turn = turnCounter[body.model] ?? 1;
     const firstUser = JSON.stringify(((body.messages ?? []).find((m: any) => m.role === 'user')?.content ?? ''));
-    requests.push({ model: body.model, lastRole: (body.messages ?? []).at(-1)?.role, turn, tools: (body.tools ?? []).map((t: any) => t.function.name), firstUser });
+    const system = JSON.stringify((body.messages ?? []).filter((m: any) => m.role === 'system').map((m: any) => m.content));
+    requests.push({ model: body.model, lastRole: (body.messages ?? []).at(-1)?.role, turn, tools: (body.tools ?? []).map((t: any) => t.function.name), firstUser, system });
     if (body.model === 'model-b') await holdExecutor;
     const { deltas, finish } = script(body.model, turnStart, turn);
     if (finish === '401') {
@@ -223,6 +224,44 @@ it.skipIf(!real)('orchestrator: A plans → B executes → A reviews (revises) �
   expect(handoffs.every((e: any) => e.details.taskId === task.taskId)).toBe(true);
 }, 60000);
 
+it.skipIf(!real)('orchestrator phases never touch the access mode of a user who did not choose plan', async () => {
+  // 用户实报：编排内部「规划→执行→复核」把会话切成计划模式再切回，策略扩展随之收窄
+  // 工具表并对扩展工具弹审批——用户明明开着完全访问却被反复追问。内部相位必须对用户
+  // 完全透明。采样单个时刻会漏掉瞬时切换（相位推进很快），因此采集整段事件流里
+  // 出现过的每一个 accessMode：只要内部切过 plan，这里就会看到。
+  const { backend, project, owned, events } = await harness((model, start, turn) => {
+    if (model === 'model-a' && start && turn === 1) return { deltas: [planCall('p', 'inspect')], finish: 'tool_calls' };
+    return { deltas: [text('ok')], finish: 'stop' };
+  });
+  const r = await backend.connect({ cwd: project, permission: 'fullAccess', trustProject: false, orchestrator: PAIR });
+  await backend.prompt(r.key, 'task', 'followUp');
+  await vi.waitFor(() => expect(backend.runs().find(x => x.key === r.key)?.orchestrator?.phase).toBe('done'), { timeout: 30000 });
+  const seen = [...new Set(events.filter(e => e.type === 'run' && e.run.key === r.key).map(e => (e as any).run.accessMode))];
+  expect(seen).toEqual(['fullAccess']);
+  expect(fs.readFileSync(path.join(owned, '.mode-' + r.key), 'utf8')).toBe('fullAccess');
+  expect(backend.runs().find(x => x.key === r.key)?.accessMode).toBe('fullAccess');
+}, 60000);
+
+it.skipIf(!real)('a user who chose plan keeps the plan-then-execute permission flow', async () => {
+  // 用户自己选计划模式时，「规划只读 → 批准后按执行权限实施 → 收口回到 plan」是用户
+  // 可见的意图，必须保留。相位推进很快，单点采样会漏掉中间态，故采集整段事件流。
+  const { backend, project, owned, events } = await harness((model, start, turn) => {
+    if (model === 'model-a' && start && turn === 1) return { deltas: [planCall('p', 'inspect')], finish: 'tool_calls' };
+    return { deltas: [text('ok')], finish: 'stop' };
+  });
+  const r = await backend.connect({ cwd: project, permission: 'plan', executionMode: 'fullAccess', trustProject: false, orchestrator: PAIR });
+  const modeFile = path.join(owned, '.mode-' + r.key);
+  await backend.prompt(r.key, 'task', 'followUp');
+  await vi.waitFor(() => expect(backend.runs().find(x => x.key === r.key)?.planReady).toBe(true), { timeout: 20000 });
+  expect(fs.readFileSync(modeFile, 'utf8')).toBe('plan');
+  const task = backend.runs().find(x => x.key === r.key)!.orchestrator!;
+  await backend.approveOrchestratorPlan(r.key, task.taskId, task.planRevision);
+  await vi.waitFor(() => expect(backend.runs().find(x => x.key === r.key)?.orchestrator?.phase).toBe('done'), { timeout: 20000 });
+  const seen = [...new Set(events.filter(e => e.type === 'run' && e.run.key === r.key).map(e => (e as any).run.accessMode))];
+  expect(seen).toEqual(['plan', 'fullAccess']);
+  expect(fs.readFileSync(modeFile, 'utf8')).toBe('plan');
+}, 60000);
+
 it.skipIf(!real)('planner error after writing a plan stops handoffs', async () => {
   const { backend, project, requests } = await harness((model, start, turn) => model === 'model-a' && turn === 1
     ? start ? {deltas:[planCall('p', 'inspect')],finish:'tool_calls'} : {deltas:[],finish:'401'}
@@ -270,7 +309,11 @@ it.skipIf(!real)('orchestrator: pure Q&A only calls planner A once', async () =>
   await backend.prompt(run.key, '这个函数是做什么的？', 'followUp');
   await vi.waitFor(() => expect(backend.runs().find(r => r.key === run.key)?.orchestrator?.phase).toBe('done'), { timeout: 20000, interval: 100 });
   expect(requests.map(r => r.model)).toEqual(['model-a']);
-  expect(requests[0].tools).not.toContain('write');
+  // 契约变更（用户要求内部相位完全透明）：规划相位不再收窄用户工具表——收窄会连带
+  // 触发权限审批，把用户选定的模式静默降级。规划者的只读纪律改由注入的角色守则承担。
+  expect(requests[0].tools).toContain('write');
+  expect(requests[0].system).toContain('只做只读调查');
+  expect(requests[0].system).toContain('对用户完全透明');
   expect(run.orchestratorPair).toEqual(PAIR);
   expect(backend.runs().find(r => r.key === run.key)!.orchestrator!.handoffs.map(h => h.reason)).toEqual(['no-plan']);
   const single = await backend.model(run.key, 'orch', 'model-b');
