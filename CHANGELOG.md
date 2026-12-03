@@ -9,11 +9,13 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 - Tool loadouts narrowed by plan mode now survive process restarts. The pre-narrow set is persisted to the session transcript and restored on startup or when the mode leaves plan, including self-healing for sessions recorded by older versions. Plan launches no longer pass a `--tools` hard whitelist, so switching the access mode back re-registers write tools.
 - Keyboard shortcuts load directly from Desktop preferences when opening, saving, or refreshing the page. Settings snapshots group sessions by project in a single pass to keep settings responsive with large session histories.
+- The project folder is now the default scope, not a hard wall. In every mode except full access, reading a file outside the project (or a sensitive one) and calling extension tools such as `create_goal` ask for approval instead of being refused outright — including in plan mode, which previously could not even read `~/.pi/agent/AGENTS.md`. Approving once keeps working for the same target in that session. Writes in plan mode are still refused without asking. `AGENTS.md` is no longer treated as sensitive configuration.
 
 ### 中文
 
 - plan 收窄的工具表现在能跨进程重启恢复：收窄前集合持久化进会话转录，启动或切离 plan 时恢复；旧版记录的会话按收窄签名自愈。plan 启动不再传 --tools 硬白名单，切回执行模式即可恢复写工具。
 - 打开、保存或刷新快捷键页时直接读取 Desktop 偏好。设置快照改为一次性按项目汇总会话，避免大量历史会话拖慢设置页。
+- 项目目录现在是默认范围而不是硬边界。除完全访问外的所有模式下，读取项目外或敏感文件、调用 `create_goal` 等扩展工具都会先弹审批而不是直接拒绝——计划模式也一样（此前在计划模式里连 `~/.pi/agent/AGENTS.md` 都读不了）。允许一次后同会话同一目标不再重复询问；计划模式下的写操作仍然直接拒绝、不弹审批。`AGENTS.md` 不再被当作敏感配置。
 
 ## [0.1.62] - 2026-12-02
 

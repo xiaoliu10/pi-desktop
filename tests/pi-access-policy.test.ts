@@ -16,16 +16,34 @@ describe('access policy matrix', () => {
    expect(decision(mode, 'read', { path: 'app.ts' }).action).toBe('allow');
    expect(decision(mode, 'write', { path: 'app.ts' }).action).toBe(mode === 'plan' ? 'deny' : mode === 'ask' ? 'ask' : 'allow');
    expect(decision(mode, 'bash', { command: 'npm test' }).action).toBe(mode === 'plan' ? 'deny' : mode === 'fullAccess' ? 'allow' : 'ask');
-   expect(decision(mode, 'read', { path: 'app.ts' }, false).action).toBe(mode === 'plan' ? 'deny' : mode === 'fullAccess' ? 'allow' : 'ask');
+   expect(decision(mode, 'read', { path: 'app.ts' }, false).action).toBe(mode === 'fullAccess' ? 'allow' : 'ask');
   }
  });
  it('does not auto-allow escapes, sensitive files or symlinks outside the project', () => {
   fs.symlinkSync(root, path.join(cwd, 'outside'));
-  for (const target of ['../secret', 'outside/new.txt', '.env', '.pi/extensions/new.ts', '.git/config', 'AGENTS.md']) {
+  // AGENTS.md 已移出敏感名单（说明文件），由独立用例钉住可读；其余凭据/执行配置路径仍受控。
+  for (const target of ['../secret', 'outside/new.txt', '.env', '.pi/extensions/new.ts', '.git/config']) {
    expect(decision('autoEdit', 'write', { path: target }).action).toBe('ask');
-   expect(decision('plan', 'read', { path: target }).action).toBe('deny');
+   expect(decision('plan', 'read', { path: target }).action).toBe('ask');
+   expect(decision('plan', 'write', { path: target }).action).toBe('deny');
   }
   expect(decision('garbage', 'read').action).toBe('deny');
+ });
+ it('plan keeps project research read-only but offers an approval exit for outside reads and extension tools', () => {
+  // 2026-12-03 实报：plan 回合里 read('~/.pi/agent/AGENTS.md') 被硬拒、create_goal 被当「未知工具」拒绝，
+  // 连只读复核都做不了。工作区只是默认范围：plan 下项目外读取与扩展工具改为走审批（ctx.ui.select 存在即可授权），
+  // 写工具仍拒绝，保证规划回合本身不落盘。
+  const home = path.join(root, 'home', '.pi', 'agent'); fs.mkdirSync(home, { recursive: true }); fs.writeFileSync(path.join(home, 'AGENTS.md'), 'x');
+  expect(decision('plan', 'read', { path: path.join(home, 'AGENTS.md') }).action).toBe('ask');
+  expect(decision('plan', 'create_goal', { objective: 'x' }, false).action).toBe('ask');
+  for (const mode of ['ask', 'autoEdit']) expect(decision(mode, 'read', { path: path.join(home, 'AGENTS.md') }).action, mode).toBe('ask');
+  expect(decision('fullAccess', 'read', { path: path.join(home, 'AGENTS.md') }).action).toBe('allow');
+  expect(decision('plan', 'write', { path: path.join(home, 'AGENTS.md') }).action).toBe('deny');
+  expect(decision('plan', 'write', { path: 'app.ts' }).action).toBe('deny');
+ });
+ it('keeps AGENTS.md readable in place: instructions are not execution configuration', () => {
+  fs.writeFileSync(path.join(cwd, 'AGENTS.md'), '# rules');
+  for (const mode of ['plan', 'ask', 'autoEdit', 'fullAccess']) expect(decision(mode, 'read', { path: 'AGENTS.md' }).action, mode).toBe('allow');
  });
  it('previews exact replacement text with the target and work directory', () => {
   const target = path.join(cwd, 'a.txt'); fs.writeFileSync(target, 'old');
@@ -71,6 +89,21 @@ it('plan mode restricts active tools and adds planning instructions', () => {
  expect(h.pi.setActiveTools).toHaveBeenCalledWith(['read', 'ask_user_question', 'desktop_update_plan']);
  expect(h.handlers.before_agent_start({ systemPrompt: 'base' }).systemPrompt).toContain('计划模式');
  expect(h.pi.appendEntry).toHaveBeenCalledWith('desktop-policy-audit', expect.objectContaining({ mode: 'plan' }));
+});
+
+it('plan session: outside read asks the user, allow executes and is audited; write stays denied without asking', async () => {
+  // 交接验收：未授权维持拦截（审批即入口），授权后同会话 read('~/.pi/agent/AGENTS.md') 成功。
+  const outside = path.join(root, 'home', 'AGENTS.md'); fs.mkdirSync(path.dirname(outside), { recursive: true }); fs.writeFileSync(outside, '# rules');
+  const h = harness('plan', vi.fn().mockResolvedValue('允许'));
+  const read = { toolName: 'read', toolCallId: 'r1', input: { path: outside } };
+  expect(await h.handlers.tool_call(read, h.ctx)).toBeUndefined();
+  expect(h.select).toHaveBeenCalledTimes(1);
+  expect(h.select.mock.calls[0][0].split(String.fromCharCode(10))[0]).toBe('Desktop 审批 · read');
+  expect(h.pi.appendEntry).toHaveBeenCalledWith('desktop-policy-audit', expect.objectContaining({ type: 'tool', tool: 'read', decision: 'allow' }));
+  // 规划回合不落盘：项目外写不弹审批直接拒绝
+  const write = { toolName: 'write', toolCallId: 'w1', input: { path: outside, content: 'x' } };
+  expect(await h.handlers.tool_call(write, h.ctx)).toEqual({ block: true, reason: '计划模式不允许修改文件' });
+  expect(h.select).toHaveBeenCalledTimes(1);
 });
 
 it('keeps approval pending beyond two minutes and approves only after the user responds', async () => {

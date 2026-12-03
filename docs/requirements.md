@@ -301,6 +301,23 @@
 
 **回归触发**：改 `extensions/desktop-policy/index.mjs` 的 `syncToolsForMode`、`backend.ts` launch 参数；pi 工具 allowlist 语义变化。
 
+### R-plan-06　工作区只是默认范围：项目外读取与扩展工具走审批，不做硬拦截
+
+**需求**：2026-12-03 实报——在 plan 回合里 `read('~/.pi/agent/AGENTS.md')` 被硬拒「目标位于项目目录之外」、`create_goal`/`get_goal` 被当「扩展或未知工具」直接拒绝，而同会话 `bash` 却能读写家目录任意路径：两个策略面不一致，紧急排障（清理误装的关机 LaunchAgent）时连只读复核都做不了。工作区应是**默认范围**而非强制边界：所有非完全访问模式下，项目外/敏感路径的**只读**访问与扩展/未知工具一律改为走既有审批卡（允许 / 始终允许本项目 / 完全访问 / 拒绝 / 自定义指引），由用户授权；授权后同会话同一目标不再重复问。
+
+**验收**：
+- `classify()`：`plan` 下只读工具访问项目外路径 → `ask`（不再 `deny`）；`ask`/`autoEdit` 下同样 `ask`；`fullAccess` 放行。写工具在 `plan` 下对项目外/敏感路径**仍 `deny`**（规划回合不落盘，且不弹审批）。
+- 扩展/未知工具（`!builtin`，如 `create_goal`/`get_goal`/`session_handoff`）在 `plan`/`ask`/`autoEdit` 下 → `ask`；`fullAccess` → `allow`。
+- `AGENTS.md` 移出敏感名单（它是说明文件不是执行配置），项目内读取在四种模式均 `allow`；`.env*`、`.git`、`.pi`、`.ssh`、`.aws`、`.gnupg`、`.codex`、`.npmrc`、`.netrc`、`auth.json`、`credentials*` 仍为敏感。
+- 审批通过的只读调用写入 `desktop-policy-audit`（`decision: allow`）；plan 会话里项目外写直接 `block`、不调用 `ctx.ui.select`。
+- 敏感正则不得含空分支（`(...|)` 会让 `split` 产生的空段命中，导致所有路径被误判敏感——本次实现过程中实际踩到并修复）。
+
+**状态**：满足（本地）。
+
+**回归触发**：改 `extensions/desktop-policy/policy.mjs` 的 `classify`（敏感正则、plan 分支）、`index.mjs` 的审批选项与 `approvedTargets`；新增模式或改变「始终允许本项目」语义时重跑 `tests/pi-access-policy.test.ts`、`tests/desktop-policy.test.ts`。
+
+---
+
 ---
 
 ## 桌面界面域（ui）
