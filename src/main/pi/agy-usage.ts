@@ -1,13 +1,43 @@
 import { execFile, type ExecFileException } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import type { AgyQuotaBucket, AgyQuotaGroup, AgyUsageResult } from '../../shared/agy-usage';
+import { findNodeOnPath, windowsLaunchTarget } from './environment';
 
 const MINIMUM_VERSION = [1, 5, 22];
 const signedOut = /authentication (?:required|failed)|not (?:authenticated|logged in|signed in)|(?:please|must) (?:log in|sign in)/i;
 
-function execAgy(args: string[], timeout: number) {
+function isFile(file: string): boolean {
+  try { return fs.statSync(file).isFile(); } catch { return false; }
+}
+
+function agyLaunchTarget() {
+  if (os.platform() !== 'win32') return { command: 'agy', args: [] };
+
+  const directories = (process.env.PATH ?? '').split(path.delimiter)
+    .map(dir => dir.trim().replace(/^"(.*)"$/, '$1'))
+    .filter(dir => path.isAbsolute(dir));
+  const nodeEnv = { PATH: directories.join(path.delimiter) };
+  const localAppData = process.env.LOCALAPPDATA;
+  if (localAppData && path.isAbsolute(localAppData)) directories.push(path.join(localAppData, 'agy', 'bin'));
+  for (const dir of directories) {
+    const executable = path.join(dir, 'agy.exe');
+    if (isFile(executable)) return { command: executable, args: [] };
+    const shim = path.join(dir, 'agy.cmd');
+    if (isFile(shim)) {
+      // Run npm's JS entry through Node without evaluating the batch file.
+      return windowsLaunchTarget(shim, findNodeOnPath(nodeEnv, 'win32'));
+    }
+  }
+  return undefined;
+}
+
+type AgyLaunchTarget = NonNullable<ReturnType<typeof agyLaunchTarget>>;
+
+function execAgy(target: AgyLaunchTarget, args: string[], timeout: number) {
   return new Promise<{ error: ExecFileException | null; stdout: string; stderr: string }>(resolve => {
-    const child = execFile('agy', args, {
+    const child = execFile(target.command, [...target.args, ...args], {
       cwd: os.homedir(), shell: false, windowsHide: true, encoding: 'utf8', timeout,
       maxBuffer: 256 * 1024, killSignal: 'SIGKILL',
     }, (error, stdout, stderr) => resolve({ error, stdout, stderr }));
@@ -54,13 +84,16 @@ function parseGroup(value: unknown): AgyQuotaGroup | undefined {
 }
 
 async function queryUsage(): Promise<AgyUsageResult> {
+  const target = agyLaunchTarget();
+  if (target === null) return { status: 'failed' };
+  if (!target) return { status: 'missing' };
   // Older releases may interpret an unrecognized subcommand as a model prompt.
-  const version = await execAgy(['--version'], 5_000);
+  const version = await execAgy(target, ['--version'], 5_000);
   if (version.error?.code === 'ENOENT') return { status: 'missing' };
   if (version.error) return { status: version.error.killed ? 'timeout' : 'failed' };
   if (!supportedVersion(version.stdout)) return { status: 'unsupported' };
 
-  const { error, stdout, stderr } = await execAgy(['usage', '--json'], 15_000);
+  const { error, stdout, stderr } = await execAgy(target, ['usage', '--json'], 15_000);
   if (error?.code === 'ENOENT') return { status: 'missing' };
   if (error?.killed) return { status: 'timeout' };
   if (error) return { status: signedOut.test(stderr) || signedOut.test(stdout) ? 'signed-out' : 'failed' };
