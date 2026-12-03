@@ -17,6 +17,7 @@ import { PlanApprovalCard } from './PlanApprovalCard';
 import { planDocument, planFromMarkdown, planDocumentFromChecklist } from './plan-document';
 import { conversationPlan } from './conversation-plan';
 import { AutomationsPage } from './AutomationsPage';
+import { AgyApprovalCard } from './AgyApprovalCard';
 import { toolFilePreview } from './tool-file-preview';
 import { ProjectActions } from './ProjectActions';
 import { OpenWithMenu } from './OpenWithMenu';
@@ -890,6 +891,7 @@ export default function PiReplicaApp() {
 
   return (
     <SubagentNavigation.Provider value={callId=>{setSubagentPanel({callId});usePiStore.setState({workbenchOpen:false});}}>
+    <AgyApprovalCard/>
     <div
       className={rootClass}
       style={{ height: '100vh', fontSize: `${s.fontScale}%`, ...(fontFamily ? { fontFamily } : {}), '--pi-sidebar-width': `${sidebarWidth}px`, '--pi-workbench-width': `${workbenchWidth}px`, '--pi-sidecar-width': `${sidecarWidth}px`, '--pi-subagent-width': `${subagentWidth}px`, '--pi-plan-width': `${planWidth}px`, '--pi-terminal-height': `${terminalHeight}px` } as React.CSSProperties}

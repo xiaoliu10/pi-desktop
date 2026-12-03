@@ -15,6 +15,7 @@ import { cacheHitRateFromTotals } from './context-details';
 import { migrateOldSubagentExtension, persistSubagentEvent, runningSubagentCounts } from './official-subagent';
 import { detectThirdPartyAsk, bridgeableQuestions, planAnswer, type AskBridgeState, type AskBridgeQuestion } from './third-party-ask';
 import { clearMemoryEnv, memorySessionEnv } from './memory-bridge';
+import { AgyApprovalBridge, ensureAgyProfile, type AgyApprovalRequest } from './agy-service';
 import { repairPackages } from './packages-repair';
 import { ensureBuiltinPackages, builtinPackagesSeeded, markBuiltinPackagesSeeded } from './builtin-packages';
 import { detectPlanPackage } from './plan-package';
@@ -90,6 +91,10 @@ export class PiBackend {
   private subagentGeneration = 0;
   /** 记忆衔接：main 在 SettingsService 就绪后注入；每次 launch 现取最新开关与目录。 */
   memoryOptions: (() => { enabled: boolean; dir: string }) | undefined;
+  /** 本地 Antigravity 子代理：开关与回退 agent（launch 时现取）。 */
+  agyOptions: (() => { enabled: boolean; fallbackAgent: string }) | undefined;
+  /** ACP 权限请求 → Desktop 审批卡片；未接线时桥一律拒绝（fail-closed）。 */
+  agyApproval: ((request: AgyApprovalRequest) => Promise<'allow' | 'deny'>) | undefined;
   /** main 在 AutomationService 就绪后注入；desktop_schedule 工具经 automation-bridge 读写定时任务。 */
   automations: import('./automation-bridge').AutomationBridgeService | undefined;
   handoff: HandoffService | undefined;
@@ -459,6 +464,32 @@ export class PiBackend {
     // 只动 cache_control 标记；PI_DESKTOP_CACHE=off 时扩展内部自行禁用。
     const cachePath = path.join(path.dirname(this.policyPath), '..', 'desktop-cache', 'index.mjs');
     const cacheArgs = fs.existsSync(cachePath) ? ['-e', cachePath] : [];
+    // 本地 Antigravity 子代理：开关打开时装载路由扩展，并备好 agent profile 与审批桥。
+    // 只调用官方 ACP 接口；登录态由 CLI 自己管理，Desktop 不发起任何登录动作。
+    const agy = this.agyOptions?.() ?? { enabled: false, fallbackAgent: 'worker' };
+    const agyDir = path.join(path.dirname(this.policyPath), '..', 'desktop-agy');
+    const agyPath = path.join(agyDir, 'index.mjs');
+    let agyArgs: string[] = [];
+    if (agy.enabled && fs.existsSync(agyPath)) {
+      const runnerPath = path.join(agyDir, 'acp-runner.cjs');
+      const workflowPath = path.join(agyDir, 'fallback-workflow.js');
+      try {
+        // 用 Desktop 自带的 runtime node 启动 runner（Windows 下是 node.exe），
+        // 不能让 .cjs 靠 shebang 直接 spawn——Windows 无 shebang/可执行位语义，
+        // 且用户机器 PATH 上可能没有外部 node。
+        ensureAgyProfile(this.env.agentDir, runnerPath, this.env.executable!);
+        const bridge = await this.ensureAgyBridge();
+        env.PI_DESKTOP_AGY_ENABLED = '1';
+        env.PI_DESKTOP_AGY_SCRIPT = workflowPath;
+        env.PI_DESKTOP_AGY_FALLBACK_AGENT = agy.fallbackAgent;
+        env.PI_DESKTOP_AGY_BRIDGE = bridge.path;
+        env.PI_DESKTOP_AGY_TOKEN = bridge.token;
+        agyArgs = ['-e', agyPath];
+      } catch (e) {
+        // 桥起不来就不路由：留在原 Pi 子代理路径，绝不降级成无审批执行。
+        console.warn('[agy] bridge unavailable, keeping the Pi subagent path:', e);
+      }
+    }
     const args = [
       ...(this.env.launchArgs || []),
       '--mode', 'rpc',
@@ -474,6 +505,7 @@ export class PiBackend {
       ...subagentArgs,
       ...nudgeArgs,
       ...cacheArgs,
+      ...agyArgs,
       // 调度守则随 desktop-schedule 扩展注入：用户要「定时干活」时引导模型用 desktop_schedule，
       // 而不是在会话里 sleep 等待（会话退出即丢失；与扩展共存亡，缺失时不注入）。
       ...(() => {
@@ -2070,7 +2102,33 @@ export class PiBackend {
       }
     }
   }
+  /** 一个 Desktop 进程共用一条审批桥；按请求里的 mode 文件解析该会话的访问模式。 */
+  private agyBridge?: AgyApprovalBridge;
+  private async ensureAgyBridge(): Promise<AgyApprovalBridge> {
+    if (this.agyBridge) return this.agyBridge;
+    const bridge = new AgyApprovalBridge({
+      accessMode: (modeFile) => {
+        // 读不到就按最严格的 ask 处理，绝不因为缺信息而放宽权限。
+        if (!modeFile) return 'ask';
+        try {
+          const value = fs.readFileSync(modeFile, 'utf8').trim();
+          return value === 'plan' || value === 'ask' || value === 'autoEdit' || value === 'fullAccess' ? value : 'ask';
+        } catch { return 'ask'; }
+      },
+      requestApproval: async (request) => {
+        const ask = this.agyApproval;
+        if (!ask) return 'deny';
+        return ask(request);
+      },
+      socketDir: this.ownedRoot,
+    });
+    await bridge.start();
+    this.agyBridge = bridge;
+    return bridge;
+  }
   dispose() {
+    this.agyBridge?.stop();
+    this.agyBridge = undefined;
     this.subagentGeneration += 1;
     this.subagentScanInFlight = false;
     this.asyncActivity = { counts: {}, legacyCounts: {}, observedCalls: new Set() };
