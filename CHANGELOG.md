@@ -5,6 +5,8 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ## [Unreleased]
 
+## [0.1.63] - 2026-12-03
+
 ### English
 
 - Tool loadouts narrowed by plan mode now survive process restarts. The pre-narrow set is persisted to the session transcript and restored on startup or when the mode leaves plan, including self-healing for sessions recorded by older versions. Plan launches no longer pass a `--tools` hard whitelist, so switching the access mode back re-registers write tools.
