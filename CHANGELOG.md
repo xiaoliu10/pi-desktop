@@ -5,6 +5,15 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ## [Unreleased]
 
+### English
+
+- Tool loadouts narrowed by plan mode now survive process restarts. The pre-narrow set is persisted to the session transcript and restored on startup or when the mode leaves plan, including self-healing for sessions recorded by older versions. Plan launches no longer pass a `--tools` hard whitelist, so switching the access mode back re-registers write tools.
+
+### 中文
+
+- plan 收窄的工具表现在能跨进程重启恢复：收窄前集合持久化进会话转录，启动或切离 plan 时恢复；旧版记录的会话按收窄签名自愈。plan 启动不再传 --tools 硬白名单，切回执行模式即可恢复写工具。
+
+
 ## [0.1.62] - 2026-12-02
 
 ### English

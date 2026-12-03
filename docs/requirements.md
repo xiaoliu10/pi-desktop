@@ -495,6 +495,34 @@
 
 ---
 
+### R-collab-04　plan 收窄的工具表跨重启恢复
+
+**需求**：会话被 plan 收窄（Orchestrator 编排或计划模式）后，无论进程重启、运行中切模式还是切换模型，工具表都能恢复到收窄前的完整集合。
+
+**验收**：
+- 收窄时把收窄前工具表持久化到 transcript（desktop-plan-loadout 条目，不发给 LLM）。重启后 session_start 在执行模式下从快照恢复；运行中经模式文件切离 plan 时同样恢复。
+- 恢复过的快照不重复应用（desktop-plan-restored 标记）。plan 模式下重启不把重放的收窄集误存为新快照。
+- 存量旧会话（无快照条目）按 plan 收窄签名自愈：系统消息 toolsAdded 含 desktop_update_plan 且 toolsRemoved 非空时，把仍注册的被移除工具加回 active 集。
+- 任何模式都不再传 --tools 硬白名单（含 plan 冷启动）：pi 的 --tools 是进程级 allowlist，排除的内置工具无法恢复。plan 只读边界由策略扩展收窄 active 集承担，grep/find/ls 在收窄集内按名字激活（pi 1.7 默认 active 集不含它们）。
+
+**状态**：已实现，待发版。
+
+**回归触发**：改 desktop-policy 收窄/恢复逻辑或 backend --tools 参数时，运行 `tests/plan-loadout-restore.test.ts`、`tests/plan-tool-modes.test.ts`、`tests/rpc-full-args-smoke.mjs`。
+
+### R-collab-04　plan 收窄的工具表跨重启恢复
+
+**需求**：会话被 plan 收窄（Orchestrator 编排或计划模式）后，无论进程重启、运行中切模式还是切换模型，工具表都能恢复到收窄前的完整集合。
+
+**验收**：
+- 收窄时把收窄前工具表持久化到 transcript（desktop-plan-loadout 条目，不发给 LLM）。重启后 session_start 在执行模式下从快照恢复；运行中经模式文件切离 plan 时同样恢复。
+- 恢复过的快照不重复应用（desktop-plan-restored 标记）。plan 模式下重启不把重放的收窄集误存为新快照。
+- 存量旧会话（无快照条目）按 plan 收窄签名自愈：系统消息 toolsAdded 含 desktop_update_plan 且 toolsRemoved 非空时，把仍注册的被移除工具加回 active 集。
+- 任何模式都不再传 --tools 硬白名单（含 plan 冷启动）：pi 的 --tools 是进程级 allowlist，排除的内置工具无法恢复。plan 只读边界由策略扩展收窄 active 集承担，grep/find/ls 在收窄集内按名字激活（pi 1.7 默认 active 集不含它们）。
+
+**状态**：已实现，待发版。
+
+**回归触发**：改 desktop-policy 收窄/恢复逻辑或 backend --tools 参数时，运行 `tests/plan-loadout-restore.test.ts`、`tests/plan-tool-modes.test.ts`、`tests/rpc-full-args-smoke.mjs`。
+
 ## 会话协作域（collaboration）
 
 ### R-render-09　/skill 命令消息不出现重复气泡，展开全文默认折叠
