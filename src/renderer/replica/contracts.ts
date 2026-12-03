@@ -385,7 +385,7 @@ export type MessagePart =
 
 export interface ChatMessage {
   /** 已验证来源的内部交接，仅供时间线投影。 */
-  orchestrator?: import('./chat/orchestrator-timeline').OrchestratorContinuation;
+  orchestrator?: import('./chat/orchestrator-continuation').OrchestratorContinuation;
   /** Terminal model outcome, distinct from tool results and partial streamed output. */
   modelOutcome?: 'success' | 'error' | 'aborted' | 'streaming';
   timestamp?: number;

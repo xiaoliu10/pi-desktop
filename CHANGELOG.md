@@ -1,9 +1,18 @@
-# 更新日志 / Changelog
-
-所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
-README 只保留最近版本摘要；本文件为完整记录。
-
 ## [Unreleased]
+
+### English
+
+- The model catalog now refreshes itself when model configuration changes on disk (for example a project-level provider added by your router, or a provider sign-in from the pi CLI). Orchestrator pair pickers and model lists show new models without clicking "Refresh model catalog".
+- The model settings page now scrolls. With the defaults and Orchestrator sections taking vertical space, the provider list and the model detail pane each scroll independently instead of being squeezed into an unreadable strip.
+- Orchestration stays out of your way: the role-switch timeline is no longer rendered in the conversation, and the access-mode menu keeps showing the mode you chose instead of flipping to plan mode during the planner phase.
+- "Always allow for this project" now actually sticks for extension and MCP tools, so switching out of full access no longer asks the same approval over and over.
+
+### 中文
+
+- 模型配置在磁盘上被改写后（例如路由工具新增项目级 provider、pi CLI 登录提供商），模型目录现在会自动刷新。Orchestrator 配对下拉与模型列表无需再点「刷新模型目录」即可看到新模型。
+- 模型配置页现在支持滚动。默认项与 Orchestrator 区块占用较多高度时，供应商列表与模型明细各自独立滚动，不再被压缩成难以阅读的一条。
+- 编排不再打扰你：对话里不再展示「角色切换时间线」，访问模式菜单始终显示你选择的模式，不会在规划阶段被切成「计划模式」。
+- 「始终允许本项目」对扩展与 MCP 工具真正生效，切出完全访问后不再被同一个审批反复追问。
 
 ## [0.1.63] - 2026-12-03
 

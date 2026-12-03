@@ -507,7 +507,7 @@ export class PiBackend {
       if (!rpcLogReady) { try { fs.mkdirSync(piLogDir, { recursive: true }); rpcLogReady = true; } catch { return; } }
       fs.appendFile(rpcLogPath, `[${new Date().toISOString()}] ${String(message)}\n`, () => { /* 落盘失败不影响主流程 */ });
     });
-    const view: PiRun = { ...(key !== fileKey(input.file) ? {historyKey:fileKey(input.file)} : {}), firstPromptModel: this.firstPromptModels.get(key), sidecarOf: input.sidecarOf, accessMode: input.permission, ...(input.orchestrator ? { orchestratorPair: input.orchestrator } : {}), executionMode: input.permission === 'plan' ? input.executionMode ?? 'ask' : input.permission, key, generation, cwd: input.cwd, file: input.file, status: 'starting', models: [], commands: [], pending: 0 };
+    const view: PiRun = { ...(key !== fileKey(input.file) ? {historyKey:fileKey(input.file)} : {}), firstPromptModel: this.firstPromptModels.get(key), sidecarOf: input.sidecarOf, accessMode: input.permission, ...(input.orchestrator ? { orchestratorPair: input.orchestrator } : {}), executionMode: input.permission === 'plan' ? input.executionMode ?? 'ask' : input.permission, ...(input.orchestrator ? { userMode: input.permission } : {}), key, generation, cwd: input.cwd, file: input.file, status: 'starting', models: [], commands: [], pending: 0 };
     const run: Running = { projectOverride: !!(this.dataDir && input.orchestrator && readProjectOrchestratorPair(this.dataDir, input.cwd)), activity: 0, eventCount: 0, lastEventAt: Date.now(), promptSequence: 0, retryUncertain: false, stopUnconfirmed: false, retry: undefined!, retryReady: false, deferredQueue: [], stopEpoch: 0, policyReady: false, thirdPartyAsk: thirdPartyAsk.detected, outputPerformance: new OutputPerformanceTracker(generation), client, view, input, dialogs: new Map(), queueImages: [], ...(input.orchestrator ? { orchestrator: { machine: new OrchestratorMachine(input.orchestrator), planToolCalls: 0, userMode: input.permission } } : {}) };
     run.retry = new RetryGroups(state => {
       view.retryGroup = state;
@@ -1724,6 +1724,8 @@ export class PiBackend {
   async setAccessMode(key: string, mode: AccessMode): Promise<PiRun> {
     const run = this.get(key), o = run.orchestrator;
     if (o?.dispatching || (o?.taskId && !['done','blocked','cancelled'].includes(o.machine.task(o.taskId)?.phase ?? ''))) throw new Error('请先完成或停止编排任务，再切换权限');
+    // 模式菜单显示用户的选择而非编排相位：先写 view 再走内部相位切换。
+    run.view.userMode = o ? mode : undefined;
     const result = await this.setEffectiveMode(key, mode);
     if (o) o.userMode = mode;
     return result;
@@ -1811,6 +1813,7 @@ export class PiBackend {
       run.input.orchestrator = undefined;
       run.view.orchestratorPair = undefined;
       run.view.orchestrator = undefined;
+      run.view.userMode = undefined;
       this.emit({ type: 'run', run: { ...run.view } });
     }
     return { ...run.view };

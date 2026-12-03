@@ -320,6 +320,20 @@
 
 ---
 
+### R-plan-07　扩展/未知工具的审批可按工具去重
+
+**需求**：扩展或未知工具（无文件 target）在非完全访问模式下走审批时，「始终允许本项目」必须对同一工具只问一次。
+
+**背景**：#228 让这类工具也走审批，但去重 key 依赖 `decision.target`，扩展工具没有 target → key 为空串，去重永不命中，用户实报「切回非 yolo 模式后一直不停的问问题」。
+
+**验收**：
+- 去重 key 为 `toolName:target`（target 缺省为空串），同一工具批准一次后本会话不再追问。
+- 不同工具互不放行；写工具/文件目标的去重语义不变。
+
+**状态**：已实现，待发版。
+
+**回归触发**：改 desktop-policy 审批去重逻辑时，运行 `tests/extension-tool-approval.test.ts`。
+
 ## 桌面界面域（ui）
 
 ### R-ui-02　Dock 完成角标按待查看的会话计数
@@ -551,6 +565,19 @@
 **状态**：已实现，待发版。
 
 **回归触发**：改 desktop-policy 收窄/恢复逻辑或 backend --tools 参数时，运行 `tests/plan-loadout-restore.test.ts`、`tests/plan-tool-modes.test.ts`、`tests/rpc-full-args-smoke.mjs`。
+
+### R-collab-05　Orchestrator 编排对用户透明
+
+**需求**：双模型编排是内部执行机制，不把内部相位暴露成用户可见的 UI 状态。
+
+**验收**：
+- 对话流中不渲染「角色切换时间线」（规划者/执行者相位切换卡片）；普通消息渲染不受影响。
+- 输入框的访问模式菜单显示**用户自己选择的模式**（`run.userMode`），而不是规划/复核相位内部切换的 `plan`；编排结束后仍显示用户模式。
+- 续跑标记的历史投影（`orchestrator-continuation`）保留：它只用于内部续跑，不构成新的可见卡片。
+
+**状态**：已实现，待发版。
+
+**回归触发**：改 ChatView 编排展示或 AccessModeMenu 取值时，运行 `tests/orchestrator-transparency.browser.cjs`、`tests/access-mode-display.test.ts`、`tests/orchestrator-continuation.test.ts`。
 
 ## 会话协作域（collaboration）
 

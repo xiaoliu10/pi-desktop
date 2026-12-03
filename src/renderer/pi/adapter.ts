@@ -1,6 +1,6 @@
 import { contextPrompt, isGoalSelectionCommand, isTurnStartingGoalCommand, parseContextPrompt, type ContextItem, type ThinkingLevel } from '../../shared/composer';
 import { isOrchestratorPair } from '../../shared/orchestrator';
-import { ORCHESTRATOR_CONTINUE_CUSTOM_TYPE, readOrchestratorContinuation } from '../replica/chat/orchestrator-timeline';
+import { ORCHESTRATOR_CONTINUE_CUSTOM_TYPE, readOrchestratorContinuation } from '../replica/chat/orchestrator-continuation';
 import { closeTransientPopovers } from '../replica/popovers';
 import { workflowDetails } from '../../shared/subagent-workflow';
 import { projectSubagents, runningSubagents } from './subagents';
