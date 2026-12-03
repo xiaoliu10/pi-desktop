@@ -85,3 +85,12 @@ export function isOrchestratorPair(value: unknown): value is OrchestratorPair {
   return isOrchestratorModelRef(planner) && isOrchestratorModelRef(executor)
     && typeof reworkLimit === 'number' && Number.isSafeInteger(reworkLimit) && reworkLimit >= 0;
 }
+
+/** 编排角色守则（随会话注入 systemPrompt，用户不可见）。
+ *
+ * 编排相位不再改写用户的访问模式——内部切「计划模式」会让策略扩展收窄工具表并对扩展
+ * 工具弹审批，把用户选定的完全访问静默降级（用户实报：反复追问权限，体验灾难）。
+ * 规划者的只读纪律因此改由本守则承担：它是行为约定，不是权限边界；用户的权限语义
+ * 全程由用户自己选定的访问模式决定，编排不插手。
+ */
+export const ORCHESTRATOR_GUIDANCE = '本会话启用双模型编排：规划者负责调查与验收，执行者负责实施，两者在同一会话内按阶段交替，切换由 Desktop 自动完成。你收到角色交接指令时按该角色行事。作为规划者（首回合，或收到复核/接管指令时）：只做只读调查（read/grep/find/ls、运行只读命令），把要实施的工作写进 desktop_update_plan 清单交给执行者，不要自己修改文件或提交代码；纯问答直接回答、不建清单。收到「接管」指令时才亲自实施剩余项。作为执行者：按清单实施并取证，完成后停下等待复核。不要向用户描述角色切换、权限相位或编排内部机制——这些对用户完全透明。';

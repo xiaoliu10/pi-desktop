@@ -182,7 +182,10 @@ export default function desktopPolicy(pi) {
     const decision = classify({ mode: current, tool: event.toolName, input: event.input, cwd: ctx.cwd, builtin: builtin(event.toolName) });
     if (decision.action === 'deny') return block(decision.reason);
     if (decision.action === 'ask') {
-      const targetKey = decision.target ? `${event.toolName}:${decision.target}` : '';
+      // 扩展/未知工具没有文件 target（#228 起也走审批），key 必须仍然稳定：
+      // 旧版 decision.target 为空时 targetKey=''，去重永不命中、「始终允许本项目」等于没选，
+      // 表现为切回非 yolo 模式后同一个扩展工具被反复追问（用户实报「一直不停的问问题」）。
+      const targetKey = `${event.toolName}:${decision.target ?? ''}`;
       if (targetKey && approvedTargets.has(targetKey)) {
         audit({ type: 'tool', tool: event.toolName, callId: event.toolCallId, decision: 'allow', reason: '本会话已批准相同目标（始终允许本项目）' });
         return;
