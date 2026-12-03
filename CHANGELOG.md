@@ -5,6 +5,14 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ## [Unreleased]
 
+### English
+
+- Check the quota for the account signed in to your local Antigravity CLI in Settings → Subagents. See the remaining percentage and reset time for each model group and quota window, and refresh on demand.
+
+### 中文
+
+- 在「设置 → 子代理」查询本机 Antigravity CLI 当前登录账号的额度，按模型组和额度周期查看剩余比例及重置时间，支持手动刷新。
+
 ## [0.1.64] - 2026-12-03
 
 ### English

@@ -1,6 +1,7 @@
 import type { AttachmentInput, PiImage, ContextItem, ThinkingLevel } from './composer';
 import type { OrchestratorPair, OrchestratorTask } from './orchestrator';
 import type { AccessMode } from './access-mode';
+import type { AgyUsageResult } from './agy-usage';
 import type { SettingsApi as importSettingsApi } from './settings';
 /** Desktop contracts, deliberately independent of a particular pi SDK build.
  * `'auto'` = prefer a compatible local CLI, fall back to the bundled runtime; this keeps
@@ -128,6 +129,7 @@ export interface LocalPiApi extends importSettingsApi {
   onAutomationChanged(listener:()=>void): ()=>void;
   /** 本地 Antigravity CLI 探测结果与当前开关。 */
   agyStatus(): Promise<{ available: boolean; version?: string; binary?: string; enabled: boolean }>;
+  agyUsage(): Promise<AgyUsageResult>;
   /** ACP 权限请求卡片：渲染层弹出，用户选择后回桥。 */
   onAgyApproval(listener:(request:{ id:string; title:string; detail:string; cwd:string })=>void): ()=>void;
   agyApprovalRespond(id:string, decision:'allow'|'deny'): Promise<boolean>;

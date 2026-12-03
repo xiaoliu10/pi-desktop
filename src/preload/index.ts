@@ -118,6 +118,7 @@ const localPi: LocalPiApi = {
   subagentChildThinking: (key: string, callId: string, childId: string, entryId: string, blockIndex: number) => invoke('subagentChildThinking', key, callId, childId, entryId, blockIndex),
   memoryAssistStatus: (enabled: boolean, cwd?: string) => invoke('memoryAssistStatus', enabled, cwd),
   agyStatus: () => invoke('agyStatus'),
+  agyUsage: () => invoke('agyUsage'),
   agyApprovalRespond: (id: string, decision: 'allow' | 'deny') => invoke('agyApprovalRespond', id, decision),
   onAgyApproval: (listener) => { const wrapped = (_e: unknown, request: { id: string; title: string; detail: string; cwd: string }) => listener(request); ipcRenderer.on('local-pi:agy-approval', wrapped); return () => { ipcRenderer.removeListener('local-pi:agy-approval', wrapped); }; },
   memoryList: (cwd?: string) => invoke('memoryList', cwd),
