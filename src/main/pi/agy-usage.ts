@@ -21,16 +21,18 @@ function agyLaunchTarget() {
   const nodeEnv = { PATH: directories.join(path.delimiter) };
   const localAppData = process.env.LOCALAPPDATA;
   if (localAppData && path.isAbsolute(localAppData)) directories.push(path.join(localAppData, 'agy', 'bin'));
+  let foundUnusableShim = false;
   for (const dir of directories) {
     const executable = path.join(dir, 'agy.exe');
     if (isFile(executable)) return { command: executable, args: [] };
     const shim = path.join(dir, 'agy.cmd');
-    if (isFile(shim)) {
-      // Run npm's JS entry through Node without evaluating the batch file.
-      return windowsLaunchTarget(shim, findNodeOnPath(nodeEnv, 'win32'));
-    }
+    if (!isFile(shim)) continue;
+    // Run npm's JS entry through Node without evaluating the batch file.
+    const target = windowsLaunchTarget(shim, findNodeOnPath(nodeEnv, 'win32'));
+    if (target) return target;
+    foundUnusableShim = true;
   }
-  return undefined;
+  return foundUnusableShim ? null : undefined;
 }
 
 type AgyLaunchTarget = NonNullable<ReturnType<typeof agyLaunchTarget>>;

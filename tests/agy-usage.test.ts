@@ -71,6 +71,18 @@ describe('agy account quota', () => {
     expect(execFile.mock.calls.map(([file]) => file)).toEqual([exe, exe]);
   }));
 
+  it('skips a stale Windows npm shim and uses a later PATH executable', () => windowsPath(async dir => {
+    const next = path.join(dir, 'next');
+    fs.mkdirSync(next);
+    fs.writeFileSync(path.join(dir, 'agy.cmd'), '@ECHO off');
+    const executable = path.join(next, 'agy.exe');
+    fs.writeFileSync(executable, '');
+    vi.stubEnv('PATH', [dir, next].join(path.delimiter));
+    execFile.mockImplementationOnce(reply({ stdout: quota([bucket('5h', 0.5)]) }));
+    await expect(loadAgyUsage()).resolves.toMatchObject({ status: 'ok' });
+    expect(execFile.mock.calls.map(([file]) => file)).toEqual([executable, executable]);
+  }));
+
   it('does not execute a Windows shim that cannot be resolved', () => windowsPath(async dir => {
     fs.writeFileSync(path.join(dir, 'agy.cmd'), '@ECHO off');
     expect(await loadAgyUsage()).toEqual({ status: 'failed' });
