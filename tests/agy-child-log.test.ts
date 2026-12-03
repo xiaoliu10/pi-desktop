@@ -92,6 +92,24 @@ describe('external runner child log projection', () => {
     ]);
   });
 
+  it('projects a real captured agy run (smoke log) without breaking on real update kinds', async () => {
+    // 以下事件行逐字取自 2026-12-03 真实 agy 冒烟（1+1 任务）的 runner stderr 日志。
+    // 真实 agy 会发 available_commands_update / usage_update / session_info_update
+    // 等测试合成时想不到的 update 类型——投影必须忽略未知类型、只保留可读进度。
+    const { index } = fixture([
+      '[agy-acp] {"phase":"update","update":{"sessionUpdate":"available_commands_update"}}',
+      '[agy-acp] {"phase":"update","update":{"sessionUpdate":"usage_update"}}',
+      '[agy-acp] {"phase":"update","update":{"sessionUpdate":"session_info_update","title":"Math Problem 1+1 Equals"}}',
+      '[agy-acp] {"phase":"update","update":{"sessionUpdate":"agent_message_chunk"}}',
+      '[agy-acp] {"phase":"update","update":{"sessionUpdate":"usage_update"}}',
+      '[agy-acp] {"phase":"done","stopReason":"end_turn"}',
+    ]);
+    const result = await subagentChildTranscript(agentDir, sessionKey, index, callId, 'agy') as any;
+    expect('error' in result).toBe(false);
+    const texts = result.messages.map((m: any) => m.content[0].text);
+    expect(texts).toEqual(['· 回合结束（end_turn）']);
+  });
+
   it('shows a denied permission and a failure reason verbatim', async () => {
     const { index } = fixture([
       diag({ phase: 'permission', decision: 'deny' }),
