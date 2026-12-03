@@ -485,15 +485,13 @@ export class PiBackend {
       // 清单；其他模式沿用各自 tools，仅把清单补进去（已显式列了 tools 的场景也补——
       // 调用方若不想让模型建清单可以不列，但那不是默认体验）。
       ...(() => {
+        // 任何模式都不用 --tools 硬白名单（含 plan 冷启动）：pi 的 --tools 是进程级 allowlist，
+        // 被排除的内置工具连注册表都不进，离开 plan 后 setActiveTools 恢复不了（切片 0/1 实测
+        // "Tool write not found"，orchestrator-integration.test.ts 有坐实记录）。只读边界统一由
+        // 策略扩展承担：session_start narrowToPlan 收窄 active 集 + tool_call 按模式 deny，
+        // 离开 plan 时恢复（内存快照 + transcript 快照，见 desktop-policy/index.mjs）。
+        // 调用方显式列出 tools 的场景仍尊重其选择（如子代理指定工具集）。
         const withPlan = (tools: string[]) => tools.includes('desktop_update_plan') ? tools : [...tools, 'desktop_update_plan'];
-        if (input.permission === 'plan' && !input.orchestrator) {
-          // 计划模式：只读工具 + ask_user_question（提问无副作用，正好用于澄清需求）+ 任务清单。
-          return ['--tools', withPlan([...(input.tools ?? ['read', 'grep', 'find', 'ls']).filter(t => ['read', 'grep', 'find', 'ls'].includes(t)), 'ask_user_question']).join(',')];
-        }
-        // Orchestrator 会话不用 --tools 硬白名单：pi 的 --tools 是进程级 allowlist，被排除的内置工具
-        // 连注册表都不进，执行阶段 setActiveTools 也恢复不了（切片 1 实测 "Tool write not found"）。
-        // 只读边界改由策略扩展承担：session_start narrowToPlan 收窄 active 集 + tool_call 按模式 deny，
-        // 离开 plan 时 restoreFromPlan 恢复——与运行时切 plan 的既有路径同一套机制。
         return input.tools ? ['--tools', withPlan(input.tools).join(',')] : [];
       })(),
       ...(input.model ? ['--model', input.model] : []),

@@ -49,6 +49,11 @@ fs.writeFileSync(path.join(agent, 'models.json'), JSON.stringify({ providers: { 
 
 const pol = path.join(root, 'extensions/desktop-policy');
 const exts = [path.join(pol, 'index.mjs'), path.join(pol, 'mcp-bridge.mjs'), path.join(pol, 'retry-continuation.mjs')].filter(f => fs.existsSync(f));
+// Debug: dump the active/all tool state before and after the policy extension narrows,
+// so the narrowing filter and its timing can be validated against the real runtime.
+const dumpExtPath = path.join(tmp, 'dump.mjs');
+fs.writeFileSync(dumpExtPath, "export default function(pi){\n  const snap=()=>({active:pi.getActiveTools(),all:pi.getAllTools().map(t=>t.name+':'+(t.sourceInfo&&t.sourceInfo.source))});\n  pi.on('session_start',()=>{try{pi.appendEntry('tools-dump-pre',snap());}catch(e){}});\n}");
+exts.unshift(dumpExtPath);
 const sessionDir = path.join(tmp, 'owned'); fs.mkdirSync(sessionDir);
 const sessionFile = path.join(sessionDir, 'smoke.jsonl');
 const args = [
@@ -58,11 +63,14 @@ const args = [
   '--no-approve',
   ...exts.flatMap(f => ['-e', f]),
   '--append-system-prompt', 'SMOKE-MARKER-SYSTEM-PROMPT',
-  '--tools', 'read,grep,find,ls,ask_user_question,desktop_update_plan',
   '--model', 'smoke',
 ];
+// plan 冷启动不再传 --tools 硬白名单（见 backend.ts）：只读边界由策略扩展承担，
+// 模拟 Desktop 真实启动注入 PI_DESKTOP_PERMISSION=plan。
+const modeFile = path.join(tmp, 'mode-file');
+fs.writeFileSync(modeFile, 'plan');
 
-const client = new PiRpcClient(process.execPath, [cli, ...args], tmp, childEnv({ PI_CODING_AGENT_DIR: agent }));
+const client = new PiRpcClient(process.execPath, [cli, ...args], tmp, childEnv({ PI_CODING_AGENT_DIR: agent, PI_DESKTOP_PERMISSION: 'plan', PI_DESKTOP_MODE_FILE: modeFile }));
 const events = []; client.on('event', e => events.push(e.type));
 const r = {};
 const ck = async (n, fn) => { try { r[n] = { ok: true, v: await fn() }; } catch (e) { r[n] = { ok: false, e: String(e?.message ?? e) }; } };
@@ -98,17 +106,33 @@ await ck('prompt_completes_and_persists', async () => {
   return { rows };
 });
 
-// The whole point of the --tools flag: read-only builtins, no bash/edit/write.
-await ck('tools_whitelist_enforced', async () => {
+// Plan read-only boundary without --tools: the policy extension narrows the active set
+// at session_start (PI_DESKTOP_PERMISSION=plan), so the <tools> block stays read-only.
+// No --tools hard whitelist means the write tools are still registered and can be restored
+// when the mode leaves plan — that is the whole point of the change.
+await ck('tools_readonly_via_extension', async () => {
   const { names, rows } = activeTools();
-  assert.ok(names.length > 0, `no <tools> block recorded in transcript (rows=${rows}) — cannot verify whitelist`);
-  for (const required of ['read', 'grep', 'find', 'ls']) assert.ok(names.includes(required), `whitelisted tool missing from active set: ${required}`);
-  for (const forbidden of ['bash', 'edit', 'write', 'multiedit']) assert.ok(!names.includes(forbidden), `--tools whitelist leaked a mutating tool: ${forbidden}`);
-  return { names };
+  console.log('ACTIVE_TOOLS=' + names.sort().join(','));
+  assert.ok(names.length > 0, `no <tools> block recorded in transcript (rows=${rows}) — cannot verify active set`);
+  for (const required of ['read', 'grep', 'find', 'ls']) assert.ok(names.includes(required), `read-only tool missing from active set: ${required} (have: ${names.join(',')})`);
+  for (const forbidden of ['bash', 'edit', 'write', 'multiedit']) assert.ok(!names.includes(forbidden), `plan narrow leaked a mutating tool: ${forbidden}`);
+  // narrowing persisted a pre-plan snapshot for later restore
+  const snapshot = readTranscript().find(x => x?.customType === 'desktop-plan-loadout');
+  assert.ok(snapshot, 'desktop-plan-loadout snapshot absent -> narrowToPlan did not persist the pre-plan loadout');
+  return { names, snapshotTools: snapshot.data.tools.length };
 });
 
 // desktop_update_plan is extension-registered, so it never appears in the builtin <tools>
 // block. Prove it is live via the policy extension's own audit entry instead.
+await ck('tools_dump', async () => {
+  // Pre-narrow state proves pi 1.7's default active set shape (grep/find/ls registered
+  // but not activated), which is why the narrow filter must use name lists.
+  const rows = readTranscript();
+  const dump = rows.find(x => x?.customType === 'tools-dump-pre');
+  assert.ok(dump, 'tools-dump-pre entry absent');
+  console.log('PRE_ACTIVE=' + JSON.stringify(dump.data.active));
+  return { rows: rows.length };
+});
 await ck('extension_chain_loaded', async () => {
   // The policy extension writes a desktop-policy-audit custom entry at session start.
   const rows = readTranscript();

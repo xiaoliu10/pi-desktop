@@ -68,7 +68,7 @@ it('parameter changes and cancellation invalidate the approval', async () => {
 });
 it('plan mode restricts active tools and adds planning instructions', () => {
  const h = harness('plan'); h.handlers.session_start({}, h.ctx);
- expect(h.pi.setActiveTools).toHaveBeenCalledWith(['read', 'desktop_update_plan']);
+ expect(h.pi.setActiveTools).toHaveBeenCalledWith(['read', 'ask_user_question', 'desktop_update_plan']);
  expect(h.handlers.before_agent_start({ systemPrompt: 'base' }).systemPrompt).toContain('计划模式');
  expect(h.pi.appendEntry).toHaveBeenCalledWith('desktop-policy-audit', expect.objectContaining({ mode: 'plan' }));
 });
