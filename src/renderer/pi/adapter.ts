@@ -552,6 +552,15 @@ export function resourcesToPluginRows(resources: PiResource[]): PluginRowData[] 
 }
 
 /** Group pi models by provider for the composer model menu. */
+/** 目录是否缺少 run 上报的模型（扩展 registerProvider / pi 侧新发现）——缺则重载目录，
+ * 让 Orchestrator 配对下拉无需手动「刷新模型目录」。空清单不触发（避免重载风暴）。 */
+export function catalogMissingModels(catalog: PiModelCatalog | undefined, models: Array<{ provider: string; id: string }>): boolean {
+  if (!models.length) return false;
+  if (!catalog) return true;
+  const known = new Set(catalog.providers.flatMap(p => p.models.map(m => `${p.id}::${m.id}`)));
+  return models.some(m => m?.provider && m.id && !known.has(`${m.provider}::${m.id}`));
+}
+
 export function groupModels(run: PiRun | undefined): ModelGroup[] {
   const byProvider = new Map<string, ModelGroup>();
   for (const m of run?.models ?? []) {
@@ -1957,6 +1966,11 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
             get().scanResources();
             get().loadPackages();
             break;
+          case 'models-changed':
+            // 模型配置被外部改写（CCR 项目级 provider / pi CLI 登录 / 手改 models.json）：
+            // 目录必须跟着刷新，否则 Orchestrator 配对下拉一直是启动快照。
+            void get().loadCatalog();
+            break;
           case 'builtin-packages': {
             // 主进程内置默认包报告：装了什么/什么失败/与用户已装包的冲突。
             const report = event.report;
@@ -2007,6 +2021,8 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
               set({ sends: (state.sends ?? []).filter(s => s.key !== event.run.key || !s.received) });
             }
             set({ runs: [...state.runs.filter((r) => r.key !== event.run.key), mergedRun] });
+            // run 上报了目录里没有的模型（扩展 provider / pi 侧新发现）→ 重载目录。
+            if (catalogMissingModels(state.catalog, event.run.models ?? [])) void get().loadCatalog();
             if (sameGeneration && prevRun?.historyKey !== event.run.historyKey && state.selectedKey === event.run.key) void refreshHistory();
             if (state.retrying[event.run.key] && (prevRun?.generation !== event.run.generation || ['idle', 'stopping', 'error'].includes(event.run.status) || (event.run.retryGroup && event.run.retryGroup.phase !== 'running'))) {
               set({ retrying: { ...get().retrying, [event.run.key]: null } });
