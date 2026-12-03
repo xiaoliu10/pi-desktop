@@ -5,6 +5,15 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ## [Unreleased]
 
+### English
+
+- The model catalog now refreshes itself when model configuration changes on disk (for example a project-level provider added by your router, or a provider sign-in from the pi CLI). Orchestrator pair pickers and model lists show new models without clicking "Refresh model catalog".
+
+### 中文
+
+- 模型配置在磁盘上被改写后（例如路由工具新增项目级 provider、pi CLI 登录提供商），模型目录现在会自动刷新。Orchestrator 配对下拉与模型列表无需再点「刷新模型目录」即可看到新模型。
+
+
 ## [0.1.63] - 2026-12-03
 
 ### English

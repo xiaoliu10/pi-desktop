@@ -218,6 +218,21 @@
 
 ---
 
+### R-model-05　模型目录随外部写入自动刷新
+
+**需求**：模型配置（`models.json` / `models-store.json` / `auth.json`）被外部改写后，Desktop 模型目录自动刷新；Orchestrator 配对下拉与模型列表无需手动点「刷新模型目录」即可看到新模型。
+
+**背景**：CCR 会按项目写入 `ccr-project-…` provider，pi CLI 登录写 `models-store.json`，用户也会手改 `models.json`。旧版 30s 巡检只看 `settings.json`/`extensions`/`skills`/`prompts`/`themes`，且 `resources-changed` 不重载目录——目录永远停在启动快照，用户实测「Orchestrator 模型必须刷新一次才出现」。
+
+**验收**：
+- 巡检覆盖三个模型配置文件；变更上报 `models-changed`，与 `resources-changed` 分离（资源变更不触发目录重载）。
+- 渲染层收到 `models-changed` 即重载目录；run 上报目录里没有的模型（扩展 `registerProvider` / pi 侧新发现）同样重载；已在目录里的模型不触发重载（避免 run 事件风暴）。
+- 巡检沿用异步 stat + 30s 粒度 + 不叠拍；首拍只建基线不上报。
+
+**状态**：已实现，待发版。
+
+**回归触发**：改 `src/main/pi/config-watch.ts`、host 巡检接线或 adapter 目录刷新条件时，运行 `tests/config-watch.test.ts`、`tests/model-catalog-freshness.test.ts`、`tests/model-catalog-freshness.browser.cjs`。
+
 ## 计划域（plan）
 
 ### R-plan-01　任务清单只显示最近一轮
