@@ -202,6 +202,7 @@ function registerIpc() {
     return automations!.saveWorkflow({...data.workflow,id:'',scope:'global',cwd:''});
   });
   handle('settingsSnapshot', cwd => settings.snapshot(cwd));
+  handle('readDesktopPreferences', () => settings.preferences());
   handle('saveDesktopSettings', async patch => {
     settings.savePreferences(patch);
     if (patch && typeof patch === 'object' && ('orchestratorProjectPair' in patch || 'orchestratorPair' in patch)) {

@@ -1,6 +1,6 @@
 /**
  * Shortcuts settings pane (ZCode-style table): 命令 / 按键绑定 / 作用域 / 操作.
- * Data layer comes from SettingsFeatures' snapshot — bindings are the real
+ * SettingsFeatures loads the real
  * DesktopPreferences.shortcuts consumed by the app-wide hotkey handler, and
  * saves go through saveDesktopSettings (main process validates format and
  * conflicts). Recording captures the next keystroke; Escape cancels.
@@ -10,7 +10,7 @@ import { useEffect, useState } from 'react';
 import {
   DEFAULT_SHORTCUTS,
   validShortcut,
-  type SettingsSnapshot,
+  type DesktopPreferences,
   type ShortcutAction,
 } from '../../shared/settings';
 import { Icon } from '../replica/Icons';
@@ -73,15 +73,14 @@ export function eventToBinding(event: {
 }
 
 interface ShortcutsPaneProps {
-  data: SettingsSnapshot;
+  bindings: DesktopPreferences['shortcuts'];
   query: string;
   busy: boolean;
   act: (fn: () => Promise<unknown>, message?: string) => Promise<void>;
 }
 
-export function ShortcutsPane({ data, query, busy, act }: ShortcutsPaneProps) {
+export function ShortcutsPane({ bindings, query, busy, act }: ShortcutsPaneProps) {
   const api = () => window.localPi;
-  const bindings = data.preferences.shortcuts;
   const [recording, setRecording] = useState<ShortcutAction | null>(null);
   const [rowError, setRowError] = useState<string | undefined>();
 
