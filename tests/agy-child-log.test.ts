@@ -110,6 +110,44 @@ describe('external runner child log projection', () => {
     expect(texts).toEqual(['· 回合结束（end_turn）']);
   });
 
+  it('projects a real mid-run snapshot: streamed text visible, thought chunks ignored, no terminal event', async () => {
+    // 以下事件行逐字取自 2026-12-03 真实 agy 后台运行中段的 runner stderr 快照
+    // （/tmp/agy-smoke-proof/panel4-mid-snapshot.log，抓取时 pi 会话仍在运行、任务未完成）。
+    // 真实运行还会发 agent_thought_chunk 等合成 fixture 想不到的 update 类型；
+    // 运行中面板必须已能看到流式文本，且不出现「回合结束」。
+    const { index } = fixture([
+      '[agy-acp] {"phase":"update","update":{"sessionUpdate":"available_commands_update"}}',
+      '[agy-acp] {"phase":"update","update":{"sessionUpdate":"usage_update"}}',
+      '[agy-acp] {"phase":"update","update":{"sessionUpdate":"session_info_update","title":"Count From 1 To 2000"}}',
+      '[agy-acp] {"phase":"update","update":{"sessionUpdate":"agent_thought_chunk"}}',
+      '[agy-acp] {"phase":"update","update":{"sessionUpdate":"agent_thought_chunk"}}',
+      '[agy-acp] {"phase":"message","text":"1\\n2\\n3\\n"}',
+      '[agy-acp] {"phase":"update","update":{"sessionUpdate":"agent_message_chunk"}}',
+      '[agy-acp] {"phase":"message","text":"4\\n5\\n6\\n7\\n8\\n9\\n10\\n11\\n12\\n13\\n"}',
+    ]);
+    const result = await subagentChildTranscript(agentDir, sessionKey, index, callId, 'agy') as any;
+    expect('error' in result).toBe(false);
+    const texts = result.messages.map((m: any) => m.content[0].text);
+    expect(texts).toEqual(['1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n']);
+    expect(texts.some(t => t.includes('回合结束'))).toBe(false);
+  });
+
+  it('merges streamed message chunks into one live transcript entry with the final answer', async () => {
+    // 审计指出：runner 把答案写 stdout，面板日志投影丢弃 agent_message_chunk，
+    // 运行期间面板看不到任何转录文本、完成后也看不到最终答案。message 条目必须聚合成流式文本。
+    const { index } = fixture([
+      diag({ phase: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read file', status: 'completed' } }),
+      diag({ phase: 'message', text: '正在计算 ' }),
+      diag({ phase: 'message', text: '1+1' }),
+      diag({ phase: 'message', text: ' = 2' }),
+      diag({ phase: 'done', stopReason: 'end_turn' }),
+    ]);
+    const result = await subagentChildTranscript(agentDir, sessionKey, index, callId, 'agy') as any;
+    expect('error' in result).toBe(false);
+    const texts = result.messages.map((m: any) => m.content[0].text);
+    expect(texts).toEqual(['· Read file（completed）', '正在计算 1+1 = 2', '· 回合结束（end_turn）']);
+  });
+
   it('shows a denied permission and a failure reason verbatim', async () => {
     const { index } = fixture([
       diag({ phase: 'permission', decision: 'deny' }),

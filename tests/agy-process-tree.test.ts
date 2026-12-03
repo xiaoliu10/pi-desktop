@@ -27,6 +27,45 @@ function descendants(pid: number): number[] {
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 describe('runner process-tree teardown', () => {
+  it('kills the whole process group, including descendants the agent itself spawned', async () => {
+    // 审计指出：旧实现只向直接 agy 子进程发信号，agent 自己拉起的孙进程会存活成孤儿；
+    // 且旧测试 shim 用 exec 替换自身，根本没覆盖孙进程。这里 shim 先 spawn 一个长命孙进程
+    // 再 exec 成 fake agent（exec 保留 pid 与子进程），组杀必须把孙进程一并收掉。
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-group-cwd-'));
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-group-bin-'));
+    const shimPath = path.join(binDir, 'agy');
+    fs.writeFileSync(shimPath, `#!/bin/sh\nsleep 60 &\nexec env FAKE_ACP_MODE=hang "${process.execPath}" "${fakeAgent}" "$@"\n`, { mode: 0o755 });
+
+    const child = spawn(process.execPath, [runner], {
+      cwd,
+      env: { PATH: '/usr/bin:/bin', PI_DESKTOP_AGY_BIN: shimPath, PI_DESKTOP_AGY_TIMEOUT_MS: '30000' },
+      stdio: ['pipe', 'ignore', 'ignore'],
+    });
+    const runnerPid = child.pid!;
+    child.stdin.end('long task');
+
+    let tree: number[] = [];
+    for (let i = 0; i < 100; i++) {
+      tree = descendants(runnerPid);
+      // 孙进程（sleep）真的在进程树里才开测，避免只测到直接子进程。
+      if (tree.length >= 2) break;
+      await new Promise(r => setTimeout(r, 100));
+    }
+    expect(tree.length).toBeGreaterThanOrEqual(2); // 直接子 + agent 拉起的孙进程
+    const spawnedTree = [...tree];
+
+    child.kill('SIGTERM');
+    await new Promise(r => child.on('exit', r));
+    await new Promise(r => setTimeout(r, 1500));
+
+    expect(alive(runnerPid)).toBe(false);
+    const leftover = spawnedTree.filter(alive);
+    expect(leftover).toEqual([]);
+
+    fs.rmSync(cwd, { recursive: true, force: true });
+    fs.rmSync(binDir, { recursive: true, force: true });
+  }, 30000);
+
   it('leaves no runner or agy child process after SIGTERM', async () => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-tree-cwd-'));
     // 每个用例独立的 bin 目录，shim 只服务本次 runner，避免全局进程名匹配串台。

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import type { AccessMode } from './access-mode';
 
@@ -24,8 +25,24 @@ export type PermissionDecision = 'allow' | 'deny' | 'ask';
 const READ_ONLY_KINDS = new Set(['read', 'search', 'think']);
 const EDIT_KINDS = new Set(['edit']);
 
+/** 解析到真实路径。目标可能尚不存在（编辑新建文件）：逐级回退到已存在的最深祖先，
+ *  再拼回剩余段，保证路径中任何一层 symlink 都会被解开后再做 containment 判断。 */
+function realPathSafe(value: string): string {
+  let current = value;
+  let suffix = '';
+  for (;;) {
+    try { return path.join(fs.realpathSync(current), suffix); } catch { /* not found: walk up */ }
+    const parent = path.dirname(current);
+    if (parent === current) return value; // 到根仍无法解析：按原样比较（fail 交给上层 ask）
+    suffix = path.join(path.basename(current), suffix);
+    current = parent;
+  }
+}
+
 function isInside(cwd: string, target: string): boolean {
-  const rel = path.relative(cwd, target);
+  // 审计指出：仅用 path.relative 会被「工作区内 symlink 指向区外」绕过，
+  // 静默批准实际落在工作目录外的编辑。两侧都按真实路径比较。
+  const rel = path.relative(realPathSafe(cwd), realPathSafe(target));
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 

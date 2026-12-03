@@ -660,21 +660,24 @@
 - 开关默认关闭，持久化且读写对称（保存载荷只含 `agySubagents`）；未检测到 agy 时给出安装提示，开关仍可保存（任务直接走 Pi 子代理）。保存失败不得乐观置为选中。
 - 路由确定性（不靠提示词）：`tool_call` 钩子只改写「未显式指定 agent」的单子代理调用；**显式点名的 agent（含 worker/delegate 等通用角色）一律尊重原选择**；workflow / 管理动作 / plan 模式不路由。
 - 回退四类：不可用（CLI 缺失）、启动失败（含 `Authentication required`）、非零退出、超时 → 用 Pi 子代理重跑同一任务，输出明示「已回退到 Pi 子代理」及原因。**正常完成不回退**（含模型内容级拒绝、token 上限）；**用户停止/中断不重试**。
-- 权限映射按会话当前访问模式：fullAccess 自动批准；ask 弹桌面审批卡片；autoEdit 只放行工作目录内编辑与只读类，执行命令/目录外/无位置写操作要审批；plan 拒绝写。只选一次性选项，**不代替用户做「始终允许」**。桥不可达/令牌不符/UI 异常一律 fail-closed 拒绝。
-- 停止/超时真正终止 agy 进程树（发 `session/cancel` 后杀子进程）；SIGTERM 后 runner 与其 agy 子进程均无残留（按本进程树 PID 核对，不用全局进程名匹配）。
+- 权限映射按会话当前访问模式：fullAccess 自动批准；ask 弹桌面审批卡片；autoEdit 只放行**真实路径**位于工作目录内的编辑（符号链接指向区外一律审批）与只读类，执行命令/目录外/无位置写操作要审批；plan 拒绝写。只选一次性选项，**不代替用户做「始终允许」**。桥不可达/令牌不符/UI 异常一律 fail-closed 拒绝。
+- 停止/超时真正终止 agy 进程树（发 `session/cancel` 后整组终止：POSIX 进程组 / Windows taskkill /T，覆盖 agent 自己拉起的孙进程）；SIGTERM 后 runner 与其 agy 子进程均无残留（按本进程树 PID 核对，不用全局进程名匹配）。
 - **跨平台启动**：profile 一律 `command: <runtime node>` + `args: [<runner>]`（node 在 Windows 为 node.exe），不依赖 `.cjs` 的 shebang/可执行位或 PATH 上的外部 node；含空格/反斜杠路径按 YAML 双引号标量输出。
 - 回退子代理仍走 pi-subagents 原生 runner，保留其审批、隔离、转录与取消语义（不得用裸 `pi -p` 冒充）。
 - **面板可见性**：external-cli 子代理没有 pi 会话文件，转录必须投影 runner 留存日志（工具步/权限裁决/回合结束/超时/取消/失败原因），不得显示空子会话；投影走与子会话尾读同一读纪律（受信 async 根包含性、拒绝符号链接祖先、`O_NOFOLLOW`、fd 身份校验、体积上限），未知/畸形日志行一律跳过不推测。
 
 **回归**：`tests/agy-acp.test.ts`（路由/权限/失败分类纯函数 21 项）、`tests/agy-acp-runner.test.ts`（假 ACP 进程驱动真实 runner：成功/拒绝/缺 CLI/认证失败/会话错误/回合失败/超时取消/权限允许拒绝/无桥 fail-closed/SIGTERM 取消，11 项）、`tests/agy-routing.test.ts`（随包扩展 7 项）、`tests/agy-service.test.ts`（profile 自愈/不覆盖用户同名 agent/CLI 探测/审批桥 14 项）、`tests/agy-fallback-workflow.test.ts`（四类失败回退 + 正常/停止不回退，9 项）、`tests/agy-child-log.test.ts`（面板日志投影：进度/权限/终态/超时取消/无日志保留原错误/畸形跳过/符号链接越界拒读，6 项；反向验证禁用投影 4 红）、`tests/agy-settings.browser.cjs`（真实 Chromium：开关默认关/读写对称/未安装提示/保存失败不乐观/审批卡片允许拒绝回桥；反向验证改成乐观更新即红）。
 
+**回归（2026-12-03 审计整改补充）**：tests/agy-acp.test.ts 增 symlink 越权用例（工作区内符号链接指向区外的编辑必须走审批，realPathSafe 逐级回退解析）；tests/agy-acp-runner.test.ts 增消息块落日志用例；tests/agy-child-log.test.ts 增消息聚合（流式文本成一条、上限保尾）与真实中段快照用例；tests/agy-process-tree.test.ts 增进程组终止用例（agent 孙进程不残留）。
+
 **回归（2026-12-02 复核补充）**：`tests/agy-fallback-e2e.test.ts`（真实 runner 四类退出码 10/11/12/13 → 真实 workflow 回退判定，6 项）、`tests/agy-process-tree.test.ts`（SIGTERM 后本进程树无残留）、`agy-service.test.ts` 增跨平台启动契约（node+args 数组、含空格路径引号、autoEdit 目录外编辑走审批）、`agy-child-log.test.ts` 增真实 runner 进程 stderr → 面板投影链路。
 
-**状态**：实现完成，单测 + 真实浏览器 + 真实 runner 进程级验证通过；**真实 agy 冒烟待用户自行完成一次 `agy acp --login` 后验收**（本机实测 ACP 静默登录失败、`-p` 可用；Desktop 不代跑登录）。待发版验收。
+**状态**：实现完成，单测 + 真实浏览器 + 真实 runner 进程级验证通过；**真实 agy 冒烟已完成（2026-12-03）**：真实 ACP 会话完成独立小任务、CLI 级 E2E（真实 pi 会话→隐式委托→扩展改写→agy-headless 工件→答案回传）、四类失败真实 E2E 回退（真 Pi worker 重跑同一任务、结果明示回退与原因）、显式 agent 真实 E2E 原路径、运行中/完成后的真实面板转录投影（生产函数 + 真实会话数据）。证据：/tmp/agy-smoke-proof/EVIDENCE.md。待发版验收。
 
 **验证边界（勿把契约验证误读为真机验证）**：
-- 已实测：回退四类失败（真实 runner 进程退出码）、进程树清理、权限桥三模式、runner→日志→面板投影、设置开关（真实 Chromium）、显式 agent 路由。
-- 仅契约/文本验证、**未真机实测**：① Windows 启动——只断言 profile 文本形态（`node.exe`+args+YAML 引号）与 node 可启动该 .cjs，无真 Windows 机器启动，backend→profile 的 `env.executable` 装配靠代码审阅；② 整机 GUI 端到端——「Desktop GUI 发起委托→面板显示真实 agy 会话」未跑，依赖真 GUI + 真 agy 登录（即下方待验收项）。
+- 已实测：回退四类失败（真实 runner 进程退出码 + **CLI 级真实 E2E**：真实 pi 会话中四类失败→真 Pi worker 重跑同一任务→结果明示回退与原因；变异跳过回退即任务失败，红→绿）、进程树清理（含 agent 拉起的孙进程，POSIX 进程组 + Windows taskkill /T）、权限桥三模式、runner→日志→面板投影（含真实运行中/完成后投影探针）、设置开关（真实 Chromium）、显式 agent 路由（真实 E2E：code-reviewer 工件、无 agy 改写、答案回传）。
+- 面板实时转录/最终答案：runner 逐块落 agent_message_chunk 文本，投影聚合成一条流式文本（上限 8000 字符保尾部），运行中即可见部分文本、完成后见最终答案与回合结束；真实中段快照（含 agent_thought_chunk 等真实 update 类型）已固化为回归用例。
+- 仅契约/文本验证、**未真机实测**：① Windows 启动——只断言 profile 文本形态（node.exe+args+YAML 引号）与 node 可启动该 .cjs，无真 Windows 机器启动，backend→profile 的 env.executable 装配靠代码审阅；② 整机打包 GUI 端到端——「打包后的 Desktop GUI 发起委托→面板显示」未跑（开发约束：不干扰正在运行的 app）；已用「真实 pi 会话 + 真实 agy + 生产取数/投影代码」在 CLI 层等效验证同一链路，GUI 装配差异由单测/浏览器测试覆盖。
 
 **回归触发**：改 `extensions/desktop-agy/*`（runner/路由/workflow）、`src/main/pi/agy-service.ts`、`src/shared/agy-acp.ts`、backend 的 agy 注入分支、`agySubagents` 偏好读写；上游 ACP 权限选项语义或 `agy acp` 认证行为变化。
 

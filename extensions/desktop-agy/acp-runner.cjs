@@ -32,18 +32,30 @@ const diag = (payload) => {
   process.stderr.write(`[agy-acp] ${JSON.stringify(payload)}\n`);
 };
 
+const POSIX = process.platform !== 'win32';
+// 终止整棵进程树：只杀直接子进程会让 agent 自己拉起的孙进程存活成孤儿。
+// POSIX：子进程以独立进程组启动（detached），对负 pid 发信号整组终止；
+// Windows：taskkill /T 按进程树终止。两条路径都必须覆盖孙进程。
+const killTree = (signal) => {
+  if (!child?.pid) return;
+  if (POSIX) {
+    try { process.kill(-child.pid, signal); return; } catch { /* group gone */ }
+    try { child.kill(signal); } catch { /* already gone */ }
+  } else {
+    const { spawn: winSpawn } = require('node:child_process');
+    try { winSpawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* already gone */ }
+  }
+};
+
 let child;
 let settled = false;
 const finish = (code, payload) => {
   if (settled) return;
   settled = true;
   if (payload) diag(payload);
-  try { child?.kill('SIGTERM'); } catch { /* already gone */ }
+  killTree('SIGTERM');
   // Give the agent a moment to exit, then make sure nothing is left behind.
-  setTimeout(() => {
-    try { child?.kill('SIGKILL'); } catch { /* already gone */ }
-    process.exit(code);
-  }, 200).unref();
+  setTimeout(() => killTree('SIGKILL'), 200).unref();
   setTimeout(() => process.exit(code), 1500);
 };
 
@@ -80,7 +92,7 @@ async function main() {
   const task = await readStdin();
   if (!task) return finish(EXIT.prompt, { phase: 'prompt', error: 'empty task' });
 
-  child = spawn(BIN, ['acp'], { cwd: CWD, stdio: ['pipe', 'pipe', 'pipe'] });
+  child = spawn(BIN, ['acp'], { cwd: CWD, stdio: ['pipe', 'pipe', 'pipe'], detached: POSIX });
   child.stderr.on('data', (chunk) => {
     // Keep agent diagnostics, but never echo credential material into our log.
     const text = chunk.toString('utf8').trimEnd();
@@ -156,6 +168,10 @@ async function main() {
       const update = msg.params?.update ?? {};
       if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
         text += update.content.text;
+        // 面板实时转录与最终答案的数据源：逐块落日志（单块限长防日志爆炸），
+        // 投影端聚合成一条流式文本。只落文本本身，不落其他载荷。
+        const chunk = String(update.content.text).slice(0, 2000);
+        if (chunk) diag({ phase: 'message', text: chunk });
       }
       diag({ phase: 'update', update: { sessionUpdate: update.sessionUpdate, toolCallId: update.toolCallId, title: update.title, kind: update.kind, status: update.status } });
       return;
@@ -195,9 +211,10 @@ async function main() {
     diag({ phase: 'done', stopReason });
     process.stdout.write(text.trim() ? text : '');
     settled = true;
-    try { child.kill('SIGTERM'); } catch { /* already gone */ }
-    setTimeout(() => process.exit(0), 200).unref();
+    killTree('SIGTERM');
+    setTimeout(() => killTree('SIGKILL'), 200).unref();
     setTimeout(() => process.exit(0), 1500);
+    setTimeout(() => process.exit(0), 2000);
   } catch (error) {
     if (timer) clearTimeout(timer);
     const phase = error?.phase || (sessionId ? 'prompt' : 'session');

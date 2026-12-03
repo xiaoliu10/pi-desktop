@@ -115,6 +115,14 @@ describe('acp runner', { timeout: 30_000, hookTimeout: 30_000 }, () => {
     expect(r.stdout).not.toContain('[agy-acp]');
   });
 
+  it('logs agent message chunks to stderr so the panel can show a live transcript', async () => {
+    const cwd = workspace();
+    const r = await runRunner({ cwd, bin: fakeBinary(cwd, 'success') });
+    expect(r.code).toBe(0);
+    const messages = diagnostics(r.stderr).filter(d => d.phase === 'message');
+    expect(messages.map(m => m.text)).toEqual(['ALL DONE']);
+  });
+
   it('reports a model refusal as a normal completion, not a failure', async () => {
     const cwd = workspace();
     const r = await runRunner({ cwd, bin: fakeBinary(cwd, 'refusal') });

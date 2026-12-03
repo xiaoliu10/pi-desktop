@@ -293,45 +293,67 @@ async function readExternalChildLog(agentDir: string, sessionKey: string, index:
       const stat = await handle.stat();
       if (!stat.isFile() || stat.ino !== pre.ino || stat.dev !== pre.dev) return undefined;
       const text = (await handle.readFile()).toString('utf8');
+      // 面板转录：message 条目（agent_message_chunk）是流式文本，必须聚合成一条，
+      // 否则运行期间面板看不到转录、完成后也看不到最终答案（审计指出的缺口）。
+      // 聚合上限保留尾部（最终答案在尾部），超出部分用头部省略号提示截断。
+      const MESSAGE_CAP = 8000;
       const messages: Record<string, unknown>[] = [];
+      let pending = '';
+      const flush = () => {
+        if (!pending) return;
+        const clipped = pending.length > MESSAGE_CAP
+          ? `……（前 ${pending.length - MESSAGE_CAP} 字符已截断）` + pending.slice(-MESSAGE_CAP)
+          : pending;
+        messages.push({ role: 'assistant', content: [{ type: 'text', text: clipped }] });
+        pending = '';
+      };
       for (const line of text.split('\n')) {
         if (!line.startsWith('[agy-acp] ')) continue;
         let entry: any;
         try { entry = JSON.parse(line.slice('[agy-acp] '.length)); } catch { continue; }
         const rendered = renderAcpLogEntry(entry);
-        if (rendered) messages.push({ role: 'assistant', content: [{ type: 'text', text: rendered }] });
+        if (!rendered) continue;
+        if (rendered.kind === 'message') { pending += rendered.text; continue; }
+        flush();
+        messages.push({ role: 'assistant', content: [{ type: 'text', text: rendered.text }] });
       }
+      flush();
       const out = messages.slice(-TRANSCRIPT_MESSAGES);
       return { messages: out, truncated: messages.length > out.length };
     } finally { await handle.close(); }
   } catch { return undefined; }
 }
 
-/** Runner diagnostics → one readable line. Unknown shapes are skipped, never guessed. */
-function renderAcpLogEntry(entry: any): string | undefined {
+/** Runner diagnostics → one readable line. Unknown shapes are skipped, never guessed.
+ *  kind='message' 的条目是流式文本，由调用方聚合，不逐条成行。 */
+function renderAcpLogEntry(entry: any): { kind: 'message' | 'event'; text: string } | undefined {
   if (!entry || typeof entry !== 'object') return undefined;
   const phase = boundedStr(entry.phase, 40);
+  if (phase === 'message') {
+    const body = boundedStr(entry.text, 2000);
+    return body === undefined ? undefined : { kind: 'message', text: body };
+  }
   if (phase === 'update') {
     const u = entry.update;
     if (!u || typeof u !== 'object') return undefined;
     if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
       const title = boundedStr(u.title, 200) || boundedStr(u.toolCallId, 80) || 'tool';
       const status = boundedStr(u.status, 40);
-      return `· ${title}${status ? `（${status}）` : ''}`;
+      return { kind: 'event', text: `· ${title}${status ? `（${status}）` : ''}` };
     }
     return undefined;
   }
   if (phase === 'permission') {
     const decision = boundedStr(entry.decision, 20);
-    return decision ? `· 权限审批：${decision === 'allow' ? '已允许本次' : decision === 'deny' ? '已拒绝' : '审批不可用，已按拒绝处理'}` : undefined;
+    return decision ? { kind: 'event', text: `· 权限审批：${decision === 'allow' ? '已允许本次' : decision === 'deny' ? '已拒绝' : '审批不可用，已按拒绝处理'}` } : undefined;
   }
-  if (phase === 'done') return `· 回合结束（${boundedStr(entry.stopReason, 40) || 'unknown'}）`;
-  if (phase === 'timeout') return '· 超时，已取消并准备回退';
-  if (phase === 'permission-bridge-unavailable') return '· 审批桥不可用，已按失败处理并准备回退';
-  if (phase === 'cancelled') return '· 已按停止请求取消';
+  if (phase === 'done') return { kind: 'event', text: `· 回合结束（${boundedStr(entry.stopReason, 40) || 'unknown'}）` };
+  if (phase === 'timeout') return { kind: 'event', text: '· 超时，已取消并准备回退' };
+  if (phase === 'permission-bridge-unavailable') return { kind: 'event', text: '· 审批桥不可用，已按失败处理并准备回退' };
+  if (phase === 'cancelled') return { kind: 'event', text: '· 已按停止请求取消' };
   if (phase === 'spawn' || phase === 'session' || phase === 'prompt' || phase === 'exit') {
     const detail = boundedStr(entry.error, 400);
-    return detail ? `· 失败（${phase}）：${detail}` : undefined;
+    return detail ? { kind: 'event', text: `· 失败（${phase}）：${detail}` } : undefined;
   }
   return undefined;
 }
