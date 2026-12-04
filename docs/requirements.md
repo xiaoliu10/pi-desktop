@@ -811,6 +811,19 @@
 
 **回归触发**：改 `extensions/desktop-agy/*`（runner/路由/workflow）、`src/main/pi/agy-service.ts`、`src/shared/agy-acp.ts`、backend 的 agy 注入分支、`agySubagents` 偏好读写；上游 ACP 权限选项语义或 `agy acp` 认证行为变化。
 
+### R-collab-07　本机 Antigravity 额度可在设置中查询
+
+**需求**：用户可以在「设置 → 子代理」查看本机 Antigravity CLI 当前登录账号的额度，便于安排子代理任务。
+
+**验收**：
+- 用户点击「查询额度」或「刷新额度」后调用本机 `agy usage --json`，子代理偏好开关不影响查询。登录由 CLI 管理。
+- 按模型组及额度周期显示剩余比例和本地重置时间。保留真实的 0%，忽略缺失或无效的重置时间，展示查询时间。
+- CLI 未安装、版本过旧、未登录、超时、无额度和查询失败时提供相应提示。失败的刷新清除旧额度。并发请求合并，查询结果仅在页面内展示。
+
+**状态**：已实现，待发版。依赖 Antigravity CLI 1.5.22 或更新版本。
+
+**回归触发**：修改 agy CLI 查询、额度 JSON、设置卡或 IPC 时，运行 `tests/agy-usage.test.ts`、`tests/agy-usage.browser.cjs` 和 `tests/ipc-channel-alignment.test.ts`。
+
 ### R-remote-01　远控配对用短时效配对码，不靠长驻 token 二维码
 
 **需求**：LAN 远控的手机接入凭证改为「6 位数字配对码（120s TTL、一次性）→ 换 12h 短时效 session」，避免 URL 里长驻 32 位 hex token（= 永久钥匙）。配对码在 `POST /api/pair` 鉴权前拦截验证；5 次失败锁 5 分钟；比较用 `timingSafeEqual` 定长比较。长期 token 仅迁移期保留。
