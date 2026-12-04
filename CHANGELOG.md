@@ -5,6 +5,18 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ## [Unreleased]
 
+## [0.1.65] - 2026-12-04
+
+### English
+
+- The bundled pi runtime is upgraded to 1.8.0, and the compatibility window now accepts a locally installed pi 1.8.x. Upstream highlights: Pi can talk to MCP servers that reject `initialize` (the stateless MCP 2026-07-28 revision) and follows their tool-list changes; extensions can record usage that session messages do not carry (such as a subagent's run), which the footer's cost and session stats now count; OpenRouter image models served only on `POST /images` are available to codemode image generation. Upstream also fixed long or newline-separated commands running only partly under Git Bash on Windows, two prompts arriving in the same tick both starting a run, and several provider errors that are now retried automatically (Google malformed responses, Bedrock throttling, gateway SSE failures).
+- Notes for this upgrade: Desktop starts pi with an explicit session directory, so the upstream change to where new sessions are saved does not apply here, and Desktop's own code and bundled extensions do not use the changed shell-configuration or image-API surfaces. If your own `models.json` pins chat-completions image models with `"api": "openrouter-images"`, rename it to `"openrouter-chat-images"` (the old name now means OpenRouter's `POST /images` endpoint). On Windows, an MCP server `command` with embedded arguments must move them into `args`.
+
+### 中文
+
+- 内置 pi 升级到 1.8.0，并支持本机 pi 1.8.x。上游主要变化：Pi 可以连接拒绝 `initialize` 的 MCP 服务器（无状态 MCP 2026-07-28 修订）并跟随其工具列表变化；扩展可以记录会话消息未体现的用量（例如子代理的运行），页脚费用与会话统计会计入；仅提供 `POST /images` 的 OpenRouter 图像模型可用于 codemode 生图。上游还修复了 Windows Git Bash 下长命令或换行分隔命令只执行一部分、同一时刻到达的两个提问都启动运行，以及多种供应商错误现在会自动重试（Google 响应格式错误、Bedrock 限流、网关 SSE 失败）。
+- 升级说明：Desktop 启动 pi 时始终显式指定会话目录，上游「新会话保存位置」的变化在这里不生效；Desktop 自身代码与内置扩展不涉及变更的 shell 配置与图像 API。如果你自己的 `models.json` 用 `"api": "openrouter-images"` 配置 chat-completions 图像模型，请改名为 `"openrouter-chat-images"`（旧名字现在表示 OpenRouter 的 `POST /images` 端点）。Windows 上 MCP 配置里把参数写进 `command` 的写法需要改为放进 `args`。
+
 ## [0.1.64] - 2026-12-03
 
 ### English

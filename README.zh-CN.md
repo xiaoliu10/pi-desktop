@@ -93,6 +93,7 @@ PI Desktop 通过 pi 的 RPC 模式驱动本地 pi。CLI 会话从磁盘发现�
 <table>
 <thead><tr><th>版本</th><th>发布内容</th></tr></thead>
 <tbody>
+<tr><td><strong>0.1.65</strong></td><td>内置 pi 升级到 1.8.0，并支持本机 pi 1.8.x：可连接拒绝 <code>initialize</code> 的无状态 MCP 服务器，子代理用量可计入会话统计，多种供应商错误会自动重试。自定义 <code>models.json</code> 里用 <code>"api": "openrouter-images"</code> 配置 chat-completions 图像模型的条目需改为 <code>"openrouter-chat-images"</code>。</td></tr>
 <tr><td><strong>0.1.64</strong></td><td>可选把独立子代理交给本机 Antigravity（agy，官方 ACP 接口），CLI 缺失/失败/超时自动回退 Pi 子代理，面板实时显示其文本与最终答案。模型配置被外部改写后目录自动刷新，模型设置页支持滚动。编排相位不再改动你的访问模式、不再显示角色时间线，「始终允许本项目」对扩展工具真正生效。</td></tr>
 <tr><td><strong>0.1.63</strong></td><td>plan 收窄的工具表跨重启/切模式自动恢复（旧会话也能自愈找回写工具）。快捷键设置页秒开，不再等全量设置扫描。项目目录改为默认范围+审批入口，不再是硬边界。</td></tr>
 <tr><td><strong>0.1.62</strong></td><td>Orchestrator 返工耗尽后由规划者接管完成任务，不再停在阻塞。Orchestrator 项目可下拉选择；工作台浏览器填满高度；/goal 输入框可靠清空。</td></tr>
@@ -102,7 +103,6 @@ PI Desktop 通过 pi 的 RPC 模式驱动本地 pi。CLI 会话从磁盘发现�
 <tr><td><strong>0.1.58</strong></td><td><ul><li>新任务显示项目配置的模型。如果运行时选中的供应商或模型不同，Desktop 会在发送首条消息前列出两者。确认只对当前会话生效。新任务页手选的模型只使用一次。</li><li>内置 pi 升至 1.7.0，并支持本机 pi 1.7.x。使用已移除的安装遥测 API 的第三方扩展需要适配。</li></ul></td></tr>
 <tr><td><strong>0.1.57</strong></td><td><ul><li>内置 pi 升至 1.6.1。如果你之前开启了缓存未命中提示，用 1.6.1 保存设置后退回 1.6.0，需要手动重新开启该提示。</li><li>项目侧栏折叠后，聊天区收回宽度。隧道重连后会清除之前的错误提示。</li></ul></td></tr>
 <tr><td><strong>0.1.56</strong></td><td><ul><li><strong>内置 pi 运行时升级到 1.6.0</strong>：OpenAI/Azure/Codex 提供商新增 GPT-6.2 Astra/Sol 模型，find 工具路径模式改为相对搜索目录解析，本机 CLI 兼容窗口放宽到接受本机安装的 pi 1.6.x；上游扩展 API 变更不影响 Desktop 自带扩展。</li><li><strong>macOS Dock 角标按会话计数而不是按完成次数</strong>：每个有完成结果的后台会话只计一次，回到应用前不累加——同一会话完成多轮不再把数字刷高。</li><li><strong>发送技能命令只显示一条用户消息</strong>：运行中和刷新后的历史都只保留一个气泡和一个可展开的技能标记，不再重复。</li></ul></td></tr>
-<tr><td><strong>0.1.55</strong></td><td><ul><li><strong>运行中任务不再把技能全文摊在对话里</strong>：发送 <code>/skill</code> 命令后，pi 会在历史刷新确认前回推展开的技能全文，这个窗口此前会把整页 SKILL.md 以原始 XML 刷屏（折叠摘要只在重新打开会话后出现）。运行中的气泡现在与落盘历史同样折叠成一行摘要（点开可查），只保留你的指令可见。</li></ul></td></tr>
 </tbody>
 </table>
 
