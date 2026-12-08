@@ -66,6 +66,18 @@
 .pi-memory__previewbar > button { flex-shrink: 0; }
 .pi-memory__previewbar { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--pi-border, #eee); background: var(--pi-bg-inset, #f6f7f9); }
 .pi-memory__preview pre { box-sizing: border-box; margin: 0; padding: 12px; max-height: min(320px, 50vh); overflow: auto; font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pireplica .pi-agy-usage__heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.pireplica .pi-agy-usage__heading h2 { margin: 0; }
+.pireplica .pi-agy-usage__groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr)); gap: 12px; margin-top: 14px; }
+.pireplica .pi-agy-usage__group { min-width: 0; padding: 12px; border: 1px solid var(--pi-border); border-radius: 8px; }
+.pireplica .pi-agy-usage__group h3 { margin: 0; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.pireplica .pi-agy-usage__bucket { margin-top: 10px; color: var(--pi-text-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.pireplica .pi-agy-usage__row { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; }
+.pireplica .pi-agy-usage__row strong { color: var(--pi-text); font-variant-numeric: tabular-nums; }
+.pireplica .pi-agy-usage__bucket meter { display: block; width: 100%; margin: 4px 0; }
+.pireplica .pi-agy-usage__bucket meter::-webkit-meter-bar { background: var(--pi-bg-hover); border: 0; }
+.pireplica .pi-agy-usage__bucket meter::-webkit-meter-optimum-value { background: var(--pi-accent); }
+.pireplica .pi-agy-usage__bucket small { font: inherit; }
 .pireplica .pi-features__toolbar{display:flex;justify-content:flex-end;margin:14px 0 4px}
 .pireplica .pi-mcp-dialog{position:fixed;inset:0;margin:auto;width:min(560px,calc(100vw - 48px));max-height:calc(100vh - 64px);padding:0;background:var(--pi-bg);color:var(--pi-text);border:1px solid var(--pi-border);border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.12);overflow:hidden}
 .pireplica .pi-mcp-dialog::backdrop{background:rgba(0,0,0,.3)}
