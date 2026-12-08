@@ -3,6 +3,7 @@ import { startDingTalkRegistration, pollDingTalkRegistration } from './pi/dingta
 import { syncBuiltinSkills, syncBuiltinPrompts } from './pi/builtin-skills';
 import { applyContinuations, continuationChainKeys, loadContinuations } from './pi/session-continuations';
 import { detectAgy } from './pi/agy-service';
+import { loadAgyUsage } from './pi/agy-usage';
 
 /** 待应答的 Antigravity 权限审批：id → 结算函数（模块级，IPC 与桥回调共用）。 */
 const agyApprovals = new Map<string, (decision: 'allow' | 'deny') => void>();
@@ -434,6 +435,7 @@ function registerIpc() {
   handle('memoryAssistStatus', (enabled: unknown, cwd?: unknown) => memoryAssistStatus(host.environment.agentDir, Boolean(enabled), memoryProject(cwd)));
   // 本地 Antigravity 子代理：探测 CLI + 审批应答（卡片由渲染层弹出）。
   handle('agyStatus', async () => ({ ...(await detectAgy()), enabled: settings.preferences().agySubagents === true }));
+  handle('agyUsage', () => loadAgyUsage());
   handle('agyApprovalRespond', (id: unknown, decision: unknown) => {
     const settle = agyApprovals.get(String(id));
     if (!settle) return false;
