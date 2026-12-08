@@ -57,6 +57,12 @@ export interface SwapOptions {
   onStaged?: (stagingBundle: string) => void;
 }
 
+/** best-effort 清理：残留/垃圾删不掉（ENOTDIR、EPERM、被占用等）绝不能阻断换包或更新流程。
+ *  2026-12-08 用户实报：残留结构异常时 rmSync 报 ENOTDIR 直接把整个更新炸掉。 */
+function removeResidueBestEffort(target: string): boolean {
+  try { fs.rmSync(target, { recursive: true, force: true }); return true; } catch { return false; }
+}
+
 /**
  * 应用更新包：ditto 解压到独立暂存目录 → 校验 → 新旧换位。
  * 返回就位后的新 bundle 路径（与 bundlePath 同位同名）。
@@ -82,25 +88,41 @@ export async function swapAppBundle(opts: SwapOptions): Promise<string> {
     if (!newApp) throw new Error('更新包里没有 .app bundle（下载可能不完整）');
     assertAppBundleComplete(newApp);
     opts.onStaged?.(newApp);
-    fs.rmSync(oldPath, { recursive: true, force: true });
-    fs.renameSync(bundle, oldPath);
+    removeResidueBestEffort(oldPath);
+    // 残留清不掉（被占用/权限/结构异常）：换个不冲突的名字挪走旧包，
+    // 绝不因垃圾残留阻断换包；新命名残留由下次启动清理兜底。
+    let retirePath = oldPath;
+    if (fs.existsSync(oldPath)) {
+      retirePath = `${oldPath}-${Date.now().toString(36)}`;
+      removeResidueBestEffort(retirePath);
+    }
+    fs.renameSync(bundle, retirePath);
     try {
       fs.renameSync(newApp, bundle);
     } catch (e) {
       // 回滚：新包就位失败必须还原旧包，应用不能坏在半路。
-      try { fs.renameSync(oldPath, bundle); } catch { /* 回滚也失败时旧包留在 .update-old，下次启动清理后可手动恢复 */ }
+      try { fs.renameSync(retirePath, bundle); } catch { /* 回滚也失败时旧包留在暂存名，下次启动清理后可手动恢复 */ }
       throw e;
     }
-    fs.rmSync(oldPath, { recursive: true, force: true });
+    removeResidueBestEffort(retirePath);
     return bundle;
   } finally {
     if (!keepWork) fs.rmSync(work, { recursive: true, force: true });
   }
 }
 
-/** 启动清理：上次更新中断残留的旧 bundle 与换包暂存目录（正常流程已自删，这是兜底）。 */
+/** 启动清理：上次更新中断残留的旧 bundle（含被加时间戳后缀绕冲突的变体）。
+ *  正常流程已自删，这是兜底。 */
 export function cleanupOldBundle(bundlePath: string): void {
-  try { fs.rmSync(bundlePath + OLD_BUNDLE_SUFFIX, { recursive: true, force: true }); } catch { /* best effort */ }
+  const parent = path.dirname(bundlePath);
+  const base = path.basename(bundlePath);
+  let names: string[] = [];
+  try { names = fs.readdirSync(parent); } catch { return; }
+  for (const name of names) {
+    if (name === base + OLD_BUNDLE_SUFFIX || name.startsWith(base + OLD_BUNDLE_SUFFIX + '-')) {
+      removeResidueBestEffort(path.join(parent, name));
+    }
+  }
 }
 
 /** 启动清理：历史版本在 bundle 父目录里留下的 `.pi-update-work-*` 目录。 */
@@ -110,6 +132,6 @@ export function cleanupSwapResidue(bundlePath: string): void {
   try { names = fs.readdirSync(parent); } catch { return; }
   for (const name of names) {
     if (!name.startsWith(SWAP_STAGING_DIRNAME)) continue;
-    try { fs.rmSync(path.join(parent, name), { recursive: true, force: true }); } catch { /* best effort */ }
+    removeResidueBestEffort(path.join(parent, name));
   }
 }

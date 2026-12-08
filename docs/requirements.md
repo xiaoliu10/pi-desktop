@@ -916,12 +916,13 @@
 - 换包前校验新包结构：缺 `Contents/Info.plist` 或缺 `Contents/MacOS` 可执行文件 → 判为不完整包，拒绝换包并保留旧包。
 - 换位失败回滚旧包（既有行为）；旧包挪走用原子 rename。
 - 启动清理同时清掉历史版本在 bundle 父目录留下的 `.pi-update-work-*` 残留。
+- **残留清理是 best-effort（2026-12-08 实报复发）**：换包前/启动清理删旧残留本身抛错（ENOTDIR、EPERM、被占用等）时，绝不能让换包失败——残留删不掉就用带时间戳的唯一后缀绕开（rename 到 `.update-old-<ts>`），换包照常完成；带时间戳变体由下次启动清理兜底；回滚路径同样按暂存名还原。
 - 失败弹窗提供「打开 release 页」按钮（有可用 release url 时），不必只能关闭。
-- 回归：`tests/update-swap-isolation.test.ts`（解压错误不碰旧包、不完整包拒绝、暂存不在旧包目录、残留清理）、`tests/update-apply.test.ts`（正常换位/无 bundle/回滚/旧包残留）。
+- 回归：`tests/update-swap-isolation.test.ts`（解压错误不碰旧包、不完整包拒绝、暂存不在旧包目录、残留清理）、`tests/update-apply.test.ts`（正常换位/无 bundle/回滚/旧包残留/残留删除失败不阻断换包/时间戳变体清理）。
 
 **状态**：本 PR 修复，待发版验收。
 
-**回归触发**：改 `update-apply.ts` 的解压目标、暂存目录位置、完整性校验、换位/回滚顺序；改 `index.ts` 的 `updateApply` 流程或 `cleanupOldBundle`/`cleanupSwapResidue` 调用点；升级 Electron 或 macOS 时重跑 `tests/update-swap-isolation.test.ts`（ditto 行为随系统变化）。
+**回归触发**：改 `update-apply.ts` 的解压目标、暂存目录位置、完整性校验、换位/回滚顺序、残留清理（removeResidueBestEffort / 绕冲突重命名 / cleanupOldBundle 前缀匹配）；改 `index.ts` 的 `updateApply` 流程或 `cleanupOldBundle`/`cleanupSwapResidue` 调用点；升级 Electron 或 macOS 时重跑 `tests/update-swap-isolation.test.ts`（ditto 行为随系统变化）。破坏性验证：把 removeResidueBestEffort 换回裸 rmSync，「残留删除失败不阻断换包」必须转红。
 
 ---
 

@@ -113,4 +113,44 @@ describe('swapAppBundle', () => {
     expect(fs.existsSync(residue)).toBe(false);
     expect(fs.existsSync(bundle)).toBe(true);
   });
+
+  // 2026-12-08 用户实报：残留清理本身抛错（ENOTDIR/EPERM 类）会把整个更新流程炸掉，
+  // 弹「自动更新失败」。残留只是垃圾，清不掉绝不能阻断换包——旧包必须原样保留。
+  it('startup cleanup also removes timestamped residue variants', () => {
+    const parent = tmp();
+    const bundle = makeBundle(parent, 'PI Desktop.app', 'v1');
+    const variant = bundle + '.update-old-abc123';
+    makeBundle(variant, 'PI Desktop.app', 'v0');
+    cleanupOldBundle(bundle);
+    expect(fs.existsSync(variant)).toBe(false);
+    expect(fs.existsSync(bundle)).toBe(true);
+  });
+
+  it('swaps successfully even when stale-residue removal fails (ENOTDIR/EPERM class)', async () => {
+    const parent = tmp();
+    const bundle = makeBundle(parent, 'PI Desktop.app', 'v1');
+    // 残留：Resources 被一个同名【文件】占位（非目录），部分 fs 实现会 ENOTDIR。
+    const residue = bundle + '.update-old';
+    fs.mkdirSync(path.join(residue, 'Contents'), { recursive: true });
+    fs.writeFileSync(path.join(residue, 'Contents', 'Resources'), 'file, not a dir');
+    fs.writeFileSync(path.join(residue, 'Contents', 'Info.plist'), 'v0');
+
+    const originalRm = fs.rmSync.bind(fs);
+    const spy = vi.spyOn(fs, 'rmSync').mockImplementation(((target: fs.PathLike, opts?: fs.RmOptions) => {
+      if (String(target).endsWith('.update-old')) throw Object.assign(new Error("ENOTDIR: not a directory, rmdir '/x/app.asar'"), { code: 'ENOTDIR' });
+      return originalRm(target, opts);
+    }) as typeof fs.rmSync);
+    try {
+      const staging = tmp();
+      const newBundle = makeBundle(staging, 'PI Desktop.app', 'v2');
+      const zipPath = path.join(staging, 'update.zip');
+      await zipBundle(newBundle, zipPath);
+
+      const result = await swapAppBundle({ zipPath, bundlePath: bundle });
+      expect(result).toBe(bundle);
+      expect(fs.readFileSync(path.join(bundle, 'Contents/MacOS/PI Desktop'), 'utf8')).toBe('v2');
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
