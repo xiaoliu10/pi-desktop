@@ -5,6 +5,16 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ## [Unreleased]
 
+## [Unreleased]
+
+### English
+
+- Fixed an app-update failure where a leftover folder from an earlier update (`.update-old`) could not be deleted and the whole update aborted with "ENOTDIR: not a directory". Leftover cleanup is now best-effort: if the stale folder cannot be removed (locked, odd permissions, damaged structure), the updater moves the current app aside under a unique timestamped name and completes the update anyway; leftover variants are swept up again on the next launch. Your installed version was never at risk.
+
+### 中文
+
+- 修复自动更新失败：上一次更新遗留的 `.update-old` 目录删除不掉时（被占用、权限异常、结构损坏），整个更新被报错中断（ENOTDIR: not a directory）。残留清理改为 best-effort：删不掉就用带时间戳的唯一名字把当前应用挪开，更新照常完成；残留变体在下次启动时再次清扫。正在使用的版本始终不受影响。
+
 ## [0.1.65] - 2026-12-04
 
 ### English
