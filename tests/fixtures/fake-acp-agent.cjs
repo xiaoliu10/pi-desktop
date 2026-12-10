@@ -10,6 +10,8 @@ const fs = require('node:fs');
 
 const mode = process.env.FAKE_ACP_MODE || 'success';
 const trace = process.env.FAKE_ACP_TRACE;
+// ready 标记：会话已建立且收到 prompt 的确定性信号（替代“跑 N 毫秒后假设握手已完成”）
+const readyFile = process.env.FAKE_ACP_READY;
 const log = (entry) => { if (trace) fs.appendFileSync(trace, `${JSON.stringify(entry)}\n`); };
 const send = (msg) => { log({ out: msg }); process.stdout.write(`${JSON.stringify(msg)}\n`); };
 
@@ -51,6 +53,12 @@ lines.on('line', async (line) => {
       send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'workspace unavailable' } });
       return;
     }
+    // slow-new：握手未完成的时间窗（冷启动/高负载下 session/new 往返较慢），
+    // 用于确定性复现「握手完成前用户点停止」。
+    if (mode === 'slow-new') {
+      setTimeout(() => send({ jsonrpc: '2.0', id: msg.id, result: { sessionId } }), 1500);
+      return;
+    }
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId } });
     return;
   }
@@ -59,7 +67,10 @@ lines.on('line', async (line) => {
     return;
   }
   if (msg.method === 'session/prompt') {
-    if (mode === 'hang') return; // never answer: drives the timeout path
+    if (mode === 'hang') {
+      if (readyFile) fs.writeFileSync(readyFile, String(process.pid));
+      return; // never answer: drives the timeout path
+    }
     if (mode === 'prompt-error') {
       send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'tool exploded' } });
       return;
