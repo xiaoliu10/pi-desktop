@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- Orchestrator and plan sessions now accept skill commands (`/skill:<name> …`). They expand to plain text before the turn starts, so they work exactly like normal input — the planner receives the full skill content and the task proceeds through its usual phases. Extension commands that start their own turn are still rejected (now naming the command and the reason), and unknown slash commands stay rejected in these restricted modes so late-loaded extensions cannot bypass them. The slash menu in an orchestrator session lists skills and templates only, so you never pick a command that would just fail.
+
+### 中文
+
+- 编排与计划会话现在支持技能命令（`/skill:<名称> …`）。技能在回合开始前展开成普通文本，效果与普通输入一致——规划者收到完整技能内容，任务照常推进。会自启动回合的扩展命令仍被拒绝（现在会点名命令并说明原因），未知斜杠命令在这两种受限模式下继续拒绝，避免迟加载的扩展绕过。编排会话的斜杠菜单只列出技能与模板，不会再点到必然失败的命令。
+
 ## [0.1.66] - 2026-12-08
 
 ### English

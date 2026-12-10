@@ -603,11 +603,30 @@
 **验收**：
 - 对话流中不渲染「角色切换时间线」（规划者/执行者相位切换卡片）；普通消息渲染不受影响。
 - 输入框的访问模式菜单显示**用户自己选择的模式**（`run.userMode`），而不是规划/复核相位内部切换的 `plan`；编排结束后仍显示用户模式。
+- 斜杠命令对编排透明（R-collab-08）：技能与模板在编排会话可用，菜单过滤扩展命令，用户无需感知编排状态机的存在。
 - 续跑标记的历史投影（`orchestrator-continuation`）保留：它只用于内部续跑，不构成新的可见卡片。
 
 **状态**：已实现，待发版。
 
 **回归触发**：改 ChatView 编排展示或 AccessModeMenu 取值时，运行 `tests/orchestrator-transparency.browser.cjs`、`tests/access-mode-display.test.ts`、`tests/orchestrator-continuation.test.ts`。
+
+### R-collab-08　受限模式对斜杠命令分类放行：技能/模板可用，扩展命令拒绝且不留半启动任务
+
+**需求**：计划模式与编排模式对 `/` 开头的输入按 pi 内核语义分类（数据驱动，用 `get_commands` 的 `source`，不维护硬编码白名单）：
+- **技能（`/skill:<name>`）与 prompt 模板**：内核在回合开始前做纯文本展开（`<skill>…</skill>`/模板替换），展开后就是普通文本、走正常回合，对编排状态机完全透明 → **放行**（用户 2026-12-08 实报：编排会话发 `/skill` 被「编排模式请使用普通输入」拒绝，技能本身并未被禁）。
+- **扩展命令（source=extension）**：handler 立即执行并自行 `sendMessage` 起回合，内核回 `disposition:'handled'`、正常回合不会开始——编排 `machine.begin()` 已建任务却等不到任何回合，任务永久挂死 → **拒绝**，且拒绝发生在 `begin()` 之前（不留半启动任务）；文案点名命令并说明原因。
+- **未知命令**（命令表未命中）：fail-closed 拒绝——`get_commands` 迟加载，放行会让未入表扩展命令借道绕过受限模式。
+- 渲染层：编排会话的斜杠菜单过滤扩展命令（只展示 skill/prompt），与后端同源双保险；普通会话不过滤。
+
+**验收**：
+- 编排会话发 `/skill:<name> …`：原文透传 pi、任务正常开启并走完状态机（`tests/pi-backend.test.ts`）；计划模式同理放行。
+- 编排会话发扩展命令：拒绝（文案含「编排模式」），`orchestrator.taskId` 不残留、会话仍 idle、随后可正常发普通任务。
+- 计划模式：技能放行，扩展/未知命令仍报「计划模式不运行斜杠命令」（R-render-09 的渲染路径不受影响）。
+- 渲染层：编排会话斜杠菜单含技能、无扩展命令；普通会话不变（`tests/orchestrator-slash.browser.cjs` 真实 Chromium）。变异验证：去掉 PiReplicaApp 过滤分支或 backend 分类守卫，对应用例必红。
+
+**状态**：实现与测试通过，待审查 / 发版验收。
+
+**回归触发**：改 `src/shared/slash-input.ts` 分类逻辑、`backend.ts` 的 `assertRestrictedSlashAllowed`（prompt 与 assertResendable 两处调用）、`PiReplicaApp.tsx` slashCommands memo、fake-pi 命令表 fixture 时必须同步本条。
 
 ### R-collab-06　编排相位不改写用户的访问模式
 
@@ -641,7 +660,7 @@
 
 **状态**：实现与浏览器验证通过，待发版验收。
 
-**回归触发**：改 `confirmSends` 认领匹配、`sentConversationMessages` 乐观/received 渲染分支、pi 侧 skill 展开落盘格式时必须同步本条。
+**回归触发**：改 `confirmSends` 认领匹配、`sentConversationMessages` 乐观/received 渲染分支、pi 侧 skill 展开落盘格式时必须同步本条；编排/计划模式的 `/skill` 放行见 R-collab-08（backend 守卫只分类不改变展开落盘格式，本条渲染路径不变但需随编排场景回归）。
 
 ### R-session-07　手动压缩结束后会话必须回到空闲（不得假转圈 / 计时永续）
 

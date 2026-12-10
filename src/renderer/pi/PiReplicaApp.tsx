@@ -29,6 +29,7 @@ import { SettingsFeatures } from './SettingsFeatures';
 import { RemotePane } from './RemotePane';
 import { DEFAULT_SHORTCUTS, DEFAULT_AGENT_PRESETS, shortcutMatches, type ShortcutAction } from '../../shared/settings';
 import { toDataUrlForDownload } from '../../shared/image-download';
+import { visibleSlashCommands } from '../../shared/slash-input';
 /**
  * Production entry view (P08): the accepted replica UI driven by the real
  * local pi backend (window.localPi) through src/renderer/pi/adapter.ts.
@@ -624,12 +625,14 @@ export default function PiReplicaApp() {
   runRef.current = run;
   // ── Composer memo 稳定 props（第二轮）：这些每次 render 新建，不加这层 memo 必败 ──
   // slashCommands：内容只随 (run?.commands, lang) 变；数组每拍重建 = memo 每拍失效。
+  // 编排会话只展示文本展开类命令（skill / prompt 模板）——扩展命令会被后端拒绝，
+  // 点了才报错违背「编排对编辑器无感」（R-collab-08）；后端有同源过滤双保险。
   const slashCommands = useMemo(() => [
     { name: '/new', description: s.lang === 'zh' ? '开始新任务（新建会话）；可附带首句草稿' : 'Start a new task; trailing text becomes its first draft' },
     ...(run ? [{ name: '/compact', description: s.lang === 'zh' ? '手动压缩会话上下文' : 'Manually compact the session context' }] : []),
     ...(run ? [{ name: '/reload', description: s.lang === 'zh' ? '重载扩展/skills/prompts 等资源' : 'Reload extensions/skills/prompts' }] : []),
-    ...(run?.commands ?? []).map((c) => ({ name: `/${c.name}`, description: c.description ?? '' })),
-  ], [run?.commands, s.lang, run]);
+    ...((orchestratorSelected && run ? visibleSlashCommands(run.commands, true) : run?.commands) ?? []).map((c) => ({ name: `/${c.name}`, description: c.description ?? '' })),
+  ], [run?.commands, s.lang, run, orchestratorSelected]);
   const onSlashCommandsEmpty = useCallback(() => {
     if (!runRef.current) return;
     void window.localPi!.refreshCommands(runRef.current.key).catch(() => { /* 会话可能已关闭 */ });
