@@ -427,14 +427,14 @@ it('slash commands: refreshCommands re-pulls on demand, never shrinks, and dedup
  const run = await backend.connect({ cwd: '/', trustProject: false, permission: 'ask' });
  expect(backend.runs()[0].commands.map(c => c.name)).toEqual(['hello']);
  // 第 2 次拉取（fake 迟加载列表）：3 条 + desktop-retry 被滤 → 3 条。
- expect(await backend.refreshCommands(run.key)).toBe(3);
- expect(backend.runs()[0].commands.map(c => c.name)).toEqual(['hello', 'goal', 'goal-resume']);
+ expect(await backend.refreshCommands(run.key)).toBe(4);
+ expect(backend.runs()[0].commands.map(c => c.name)).toEqual(['hello', 'goal', 'goal-resume', 'skill:demo']);
  // 第 3 次拉取结果不再多于当前：不广播、不回退。
  const namesBefore = backend.runs()[0].commands.map(c => c.name);
- expect(await backend.refreshCommands(run.key)).toBe(3);
+ expect(await backend.refreshCommands(run.key)).toBe(4);
  // 不回退：重复拉取后命令集合保持稳定（迟加载复检/按需拉取幂等）。
  expect(backend.runs()[0].commands.map(c => c.name)).toEqual(namesBefore);
- expect(backend.runs()[0].commands.map(c => c.name)).toEqual(['hello', 'goal', 'goal-resume']);
+ expect(backend.runs()[0].commands.map(c => c.name)).toEqual(['hello', 'goal', 'goal-resume', 'skill:demo']);
  void run;
 });
 it('compaction_end with result emits compaction-record (after tokens backfill anchor)',async()=>{
@@ -609,4 +609,48 @@ it('keeps the unsent first-prompt model requirement across eviction and reconnec
  const plain = await backend.connectInteractive({ sourceKey: session.key, cwd: root, permission: 'ask', trustProject: false });
  expect(plain.firstPromptModel).toBeUndefined();
  await backend.prompt(plain.key, 'plain send', 'followUp');
+});
+
+// R-collab-08：编排/计划模式对斜杠命令分类放行——技能与模板是纯文本展开（内核在回合前
+// 展开成 <skill> 文本，对编排状态机透明），放行；扩展命令自启动回合（disposition=handled，
+// 编排 begin 后等不到回合会挂死），仍拒绝；未知命令 fail-closed 拒绝（迟加载命令不可借
+// 道绕过受限模式）。
+it('orchestrator sessions accept skill commands and run them as plain text', async () => {
+ const { root, backend } = setup();
+ const pair = { planner: { provider: 'test', modelId: 'fake-model' }, executor: { provider: 'test', modelId: 'fake-model' }, reworkLimit: 0 };
+ const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pair });
+ await backend.refreshCommands(run.key);
+ // 修前：抛「编排模式请使用普通输入」。修后：原文透传给 pi，编排任务正常开启。
+ await backend.prompt(run.key, '/skill:demo 识别', 'followUp');
+ const internals = (backend as any).active.get(run.key);
+ const request = internals.client.request.bind(internals.client);
+ await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.taskId).toBeTruthy());
+ expect((await request('prompt_log')).at(-1).message).toBe('/skill:demo 识别');
+ await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'));
+});
+
+it('orchestrator sessions still reject extension commands without a half-started task', async () => {
+ const { root, backend } = setup();
+ const pair = { planner: { provider: 'test', modelId: 'fake-model' }, executor: { provider: 'test', modelId: 'fake-model' }, reworkLimit: 0 };
+ const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pair });
+ await backend.refreshCommands(run.key);
+ await expect(backend.prompt(run.key, '/goal 做一个工作台', 'followUp')).rejects.toThrow('编排模式');
+ expect(backend.runs()[0].orchestrator?.taskId).toBeUndefined();
+ expect(backend.runs()[0].status).toBe('idle');
+ // 拒绝后仍可正常发起编排任务（不留死状态）
+ await backend.prompt(run.key, '普通任务', 'followUp');
+ await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'));
+});
+
+it('plan mode accepts skill commands but still rejects extension and unknown slash commands', async () => {
+ const { root, backend } = setup();
+ const run = await backend.connect({ cwd: root, trustProject: false, permission: 'plan' });
+ await backend.refreshCommands(run.key);
+ // 修前：抛「计划模式不运行斜杠命令」。修后：技能展开类放行。
+ await backend.prompt(run.key, '/skill:demo 识别', 'followUp');
+ const internals = (backend as any).active.get(run.key);
+ const request = internals.client.request.bind(internals.client);
+ expect((await request('prompt_log')).at(-1).message).toBe('/skill:demo 识别');
+ await expect(backend.prompt(run.key, '/goal x', 'followUp')).rejects.toThrow('计划模式不运行斜杠命令');
+ await expect(backend.prompt(run.key, '/unknown-cmd', 'followUp')).rejects.toThrow('计划模式不运行斜杠命令');
 });

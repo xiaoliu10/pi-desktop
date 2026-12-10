@@ -26,6 +26,7 @@ import { AsyncSubagentActivity, type SubagentActivity } from './async-subagent-a
 import { subagentAsyncRoot } from './subagent-snapshots';
 import { loadContinuations, recordContinuation, resolveContinuation, saveContinuations } from './session-continuations';
 import { OrchestratorMachine, PLAN_TOOL_NAME } from './orchestrator';
+import { classifySlashInput } from '../../shared/slash-input';
 import { readEffectiveOrchestratorPair, readProjectOrchestratorPair } from './settings-service';
 import { isOrchestratorPair, ORCHESTRATOR_GUIDANCE, type OrchestratorPair } from '../../shared/orchestrator';
 /** prompt 出栈前登记的图片 sidecar：pi 的 queue_update 只回文本，权威队列到达后
@@ -1126,8 +1127,7 @@ export class PiBackend {
       }
     }
     if (!['idle', 'running'].includes(run.view.status) || run.stopUnconfirmed || run.retryUncertain) throw new Error('当前会话暂不能发送；请先停止确认执行状态');
-    if (run.input.permission === 'plan' && text.trimStart().startsWith('/')) throw new Error('计划模式不运行斜杠命令，请使用普通输入研究项目。');
-    if (run.orchestrator && text.trimStart().startsWith('/')) throw new Error('编排模式请使用普通输入。');
+    this.assertRestrictedSlashAllowed(run, text, { plan: run.input.permission === 'plan', orchestrator: !!run.orchestrator });
     if (images !== undefined && !Array.isArray(images)) throw new Error('图片格式无效');
     if (images?.length) {
       if (!Array.isArray(images) || images.length > 10 || images.some(i => !i || i.type !== 'image' || !['image/png','image/jpeg','image/webp','image/gif'].includes(i.mimeType) || typeof i.data !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(i.data)) || images.reduce((n,i)=>n+i.data.length,0) > 10*1024*1024) throw new Error('图片格式无效或总大小超过 10 MiB，请减少图片。');
@@ -1238,12 +1238,26 @@ export class PiBackend {
    * 分支仍留在文件里，TUI /tree 可回访）。截断成功后渲染层重发编辑文本，等价
    * ZCode 的「重置对话并发送」。运行中/有待审批时拒绝，与 refresh 同一口径。
    */
+  /** 受限模式（计划/编排）的斜杠命令分类放行（R-collab-08）：技能与 prompt 模板是纯文本
+   *  展开——内核在回合开始前展开成 <skill>/模板文本，对编排状态机完全透明，放行；扩展命令
+   *  自启动回合（disposition=handled，正常回合不会开始，编排 begin 后会永久等不到），拒绝；
+   *  未知命令 fail-closed 拒绝——get_commands 迟加载，放行会让未入表扩展命令借道绕过受限
+   *  模式。数据驱动分类，不维护硬编码白名单。 */
+  private assertRestrictedSlashAllowed(run: Running, text: string, modes: { plan: boolean; orchestrator: boolean }): void {
+    if (!modes.plan && !modes.orchestrator) return;
+    const decision = classifySlashInput(text, run.view.commands);
+    if (decision.kind === 'plain' || decision.kind === 'text-expansion') return;
+    if (modes.plan) throw new Error('计划模式不运行斜杠命令，请使用普通输入研究项目。');
+    if (decision.kind === 'extension-command') throw new Error(`编排模式不支持扩展命令 /${decision.commandName}（它会自启动回合）；请使用普通输入。`);
+    throw new Error(`编排模式不运行未知命令 /${decision.commandName}；请使用普通输入。`);
+  }
+
   /** 发送前置校验（不触达 RPC）：fork 重发前先判定，避免截断后才被拒的半提交态。
    *  与 prompt() 的入口校验保持同口径（空/超长/计划模式斜杠/不可发送状态）。 */
   private assertResendable(run: Running, text: string): void {
     if (!text.trim() || text.length > 200_000) throw new Error('输入为空或超过 200000 字符');
     if (!['idle', 'running'].includes(run.view.status) || run.stopUnconfirmed || run.retryUncertain) throw new Error('当前会话暂不能发送；请先停止确认执行状态');
-    if (run.input.permission === 'plan' && text.trimStart().startsWith('/')) throw new Error('计划模式不运行斜杠命令，请使用普通输入研究项目。');
+    this.assertRestrictedSlashAllowed(run, text, { plan: run.input.permission === 'plan', orchestrator: false });
   }
 
   /** 编辑重发：fork 截断到该条目后重发新文本。发送侧可判定的校验先做

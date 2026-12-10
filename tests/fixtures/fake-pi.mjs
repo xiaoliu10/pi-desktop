@@ -38,7 +38,7 @@ function handle(r) {
  case 'get_commands': { // 第 2 次起返回更多命令：验证迟加载自愈（连接后复检 / refreshCommands）。
    commandFetches += 1;
    const list = commandFetches >= 2
-     ? [{name:'hello',source:'extension',path:'/tmp/test.mjs'},{name:'goal',source:'extension',path:'/tmp/goal.ts'},{name:'goal-resume',source:'extension',path:'/tmp/goal.ts'},{name:'desktop-retry-x',source:'extension',path:'/tmp/retry.mjs'}]
+     ? [{name:'hello',source:'extension',path:'/tmp/test.mjs'},{name:'goal',source:'extension',path:'/tmp/goal.ts'},{name:'goal-resume',source:'extension',path:'/tmp/goal.ts'},{name:'skill:demo',source:'skill',path:'/tmp/demo'},{name:'desktop-retry-x',source:'extension',path:'/tmp/retry.mjs'}]
      : [{name:'hello',source:'extension',path:'/tmp/test.mjs'}];
    return ok({commands:list});
  }

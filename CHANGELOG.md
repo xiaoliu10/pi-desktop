@@ -8,10 +8,12 @@ README 只保留最近版本摘要；本文件为完整记录。
 ### English
 
 - Scheduled tasks can now delete themselves while running. Asking the desktop_schedule tool to cancel a task that is currently executing no longer fails with "stop the task first": the task is marked for deletion, stops triggering new runs immediately, the current run finishes normally and keeps its result, and the task is removed automatically once that run ends. The automation page shows a "pending deletion" state and disables re-enabling, editing and manual runs until then.
+- Orchestrator and plan sessions now accept skill commands (`/skill:<name> …`). They expand to plain text before the turn starts, so they work exactly like normal input — the planner receives the full skill content and the task proceeds through its usual phases. Extension commands that start their own turn are still rejected (now naming the command and the reason), and unknown slash commands stay rejected in these restricted modes so late-loaded extensions cannot bypass them. The slash menu in an orchestrator session lists skills and templates only, so you never pick a command that would just fail.
 
 ### 中文
 
 - 定时任务现在可以在运行中被删除。用 desktop_schedule 取消一个正在执行的任务不再被「请先停止此任务的运行」拒绝：任务会被标记为删除中，立即停止后续触发，当前一轮正常跑完并保留结果，本轮结束后自动真正移除。自动化页面对删除中的任务显示「删除中」状态，并在移除前禁用重新启用、编辑与立即运行。
+- 编排与计划会话现在支持技能命令（`/skill:<名称> …`）。技能在回合开始前展开成普通文本，效果与普通输入一致——规划者收到完整技能内容，任务照常推进。会自启动回合的扩展命令仍被拒绝（现在会点名命令并说明原因），未知斜杠命令在这两种受限模式下继续拒绝，避免迟加载的扩展绕过。编排会话的斜杠菜单只列出技能与模板，不会再点到必然失败的命令。
 
 ## [0.1.66] - 2026-12-08
 
