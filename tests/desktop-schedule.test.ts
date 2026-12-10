@@ -27,7 +27,7 @@ function fakeService(): AutomationBridgeService & { calls: [string, unknown][] }
       saved.push(item);
       return item;
     }),
-    deleteTask: vi.fn((id: string) => { calls.push(['delete', id]); }),
+    deleteTask: vi.fn((id: string) => { calls.push(['delete', id]); return { pending: false }; }),
     snapshot: vi.fn(() => ({ tasks: [{ id: 'a', name: 'A', schedule: { kind: 'once', at: 1 }, enabled: true, nextRunAt: 1, runCount: 2 } as any, ...saved] })),
   };
 }
@@ -74,6 +74,19 @@ describe('runAutomationBridge', () => {
     expect(runAutomationBridge(undefined, ctx, JSON.stringify({ action: 'create', name: 'x', prompt: 'p', schedule: { kind: 'once', at: 1790000000000 } })).ok).toBe(false);
     // 返回值带 removed:{id,name}：调用方才能确认删的是哪一个（R-automation-02）。
     expect(runAutomationBridge(fakeService(), ctx, JSON.stringify({ action: 'cancel', id: 'a' }))).toEqual({ ok: true, action: 'cancel', removed: { id: 'a', name: 'A' } });
+  });
+
+  // R-automation-03：运行中的任务被 cancel 时不假报成功也不报错——返回 pending + 延迟说明。
+  it('cancel on a running task reports pending-delete instead of failing or claiming removal', () => {
+    const service = fakeService();
+    service.deleteTask = vi.fn((id: string) => { service.calls.push(['delete', id]); return { pending: true }; });
+    const result = runAutomationBridge(service, ctx, JSON.stringify({ action: 'cancel', id: 'a' }));
+    expect(result.ok).toBe(true);
+    expect((result as any).action).toBe('cancel');
+    expect((result as any).pending).toBe(true);
+    expect((result as any).note).toContain('本轮');
+    expect((result as any).removed).toBeUndefined();
+    expect(service.calls[0]).toEqual(['delete', 'a']);
   });
 
   it('fails closed on stopping, malformed payloads, and unknown actions', () => {

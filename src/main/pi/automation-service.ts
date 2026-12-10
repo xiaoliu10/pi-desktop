@@ -50,6 +50,8 @@ export class AutomationService {
  constructor(private file:string,private backend:()=>PiBackend,private index:()=>IndexPort,private changed:()=>void=()=>{},private now=()=>Date.now()) {
   if(fs.existsSync(file)){const parsed=JSON.parse(fs.readFileSync(file,'utf8'));if(!Array.isArray(parsed.tasks)||!Array.isArray(parsed.workflows)||!Array.isArray(parsed.runs))throw Error('自动化数据格式损坏');this.data=parsed;}
   for(const r of this.data.runs)if(live(r)){r.status='interrupted';r.error='客户端已退出，未自动重放；可查看历史并重新运行。';r.endedAt=this.now();for(const step of r.steps)if(step.status==='running')step.status='stopped';}
+  // 重启清扫（R-automation-03）：live run 已置 interrupted，删除中任务不再有运行可等，立即真正移除
+  this.sweepPendingDeletes();
   this.persist();
  }
  start(){if(!this.timer){this.timer=setInterval(()=>this.tick(),10000);this.timer.unref();this.tick();}}
@@ -59,7 +61,7 @@ export class AutomationService {
  saveWorkflow(input:SavedWorkflow){const item=validateWorkflow(input);const old=this.data.workflows.find(w=>w.id===input.id);if(input.id&&!old)throw Error('工作流不存在');if(!old&&this.data.workflows.length>=100)throw Error('最多保存 100 个工作流');item.id=old?.id||randomUUID();this.data.workflows=this.data.workflows.filter(w=>w.id!==item.id).concat(item);this.persist();return item;}
  deleteWorkflow(id:string){if(this.data.tasks.some(t=>t.workflowId===id))throw Error('请先移除引用此工作流的定时任务');if(this.data.runs.some(r=>r.workflowId===id&&live(r)))throw Error('请先停止此工作流的运行');this.data.workflows=this.data.workflows.filter(w=>w.id!==id);this.persist();}
  saveTask(input:AutomationTask){
-  const old=this.data.tasks.find(t=>t.id===input.id);if(input.id&&!old)throw Error('任务不存在');if(!old&&this.data.tasks.length>=20)throw Error('最多保存 20 个定时任务');
+  const old=this.data.tasks.find(t=>t.id===input.id);if(input.id&&!old)throw Error('任务不存在');if(old?.pendingDelete)throw Error('任务已标记删除，等待本轮运行结束后移除');if(!old&&this.data.tasks.length>=20)throw Error('最多保存 20 个定时任务');
   const cwd=directory(input.cwd),name=str(input.name,100,'名称');if(!isAccessMode(input.permission))throw Error('访问模式无效');if(input.thinking&&!THINKING_LEVELS.includes(input.thinking))throw Error('思考等级无效');if(input.model)str(input.model,500,'模型');
   if(input.maxRuns!==undefined&&(!Number.isInteger(input.maxRuns)||input.maxRuns<1||input.maxRuns>100000))throw Error('执行次数上限无效');
   if(input.endAt!==undefined&&(!Number.isFinite(input.endAt)||input.endAt<=this.now()))throw Error('截止时间必须在未来');
@@ -72,11 +74,21 @@ export class AutomationService {
   const item:AutomationTask={id:old?.id||randomUUID(),name,cwd,prompt,workflowId:input.workflowId||undefined,args,model:input.model||undefined,thinking:input.thinking,permission:input.permission,schedule,enabled:!!input.enabled,maxRuns:input.maxRuns,endAt:input.endAt,runCount:old?.runCount||0,nextRunAt:next,lastRunAt:old?.lastRunAt,updatedAt:this.now(),sessionMode};
   this.data.tasks=this.data.tasks.filter(t=>t.id!==item.id).concat(item);this.persist();return item;
  }
- toggle(id:string){const task=this.task(id);if(task.enabled){task.enabled=false;}else{if(task.maxRuns&&task.runCount>=task.maxRuns)throw Error('已达到执行次数上限，请编辑上限');const next=nextSchedule(task.schedule,this.now());if(!next||task.endAt&&next>task.endAt)throw Error('调度已结束，请编辑执行时间');task.enabled=true;task.nextRunAt=next;}this.persist();}
- deleteTask(id:string){if(this.data.runs.some(r=>r.taskId===id&&live(r)))throw Error('请先停止此任务的运行');this.data.tasks=this.data.tasks.filter(t=>t.id!==id);this.persist();}
+ toggle(id:string){const task=this.task(id);if(task.pendingDelete)throw Error('任务已标记删除，等待本轮运行结束后移除');if(task.enabled){task.enabled=false;}else{if(task.maxRuns&&task.runCount>=task.maxRuns)throw Error('已达到执行次数上限，请编辑上限');const next=nextSchedule(task.schedule,this.now());if(!next||task.endAt&&next>task.endAt)throw Error('调度已结束，请编辑执行时间');task.enabled=true;task.nextRunAt=next;}this.persist();}
+ /** 删除定时任务（R-automation-03）：无运行时立即移除；运行中不拒绝——标记 pendingDelete
+  *  并停用调度（本轮自然跑完，后续不再触发），run 收尾后由 sweepPendingDeletes 真正移除。
+  *  返回 {pending} 供调用方区分「已删除」与「删除中」（不得假报成功，R-automation-02）。 */
+ deleteTask(id:string):{pending:boolean}{const task=this.task(id);
+  if(task.pendingDelete)return{pending:true}; // 幂等：已在删除中
+  if(this.data.runs.some(r=>r.taskId===id&&live(r))){task.pendingDelete=true;task.enabled=false;this.persist();return{pending:true};}
+  this.data.tasks=this.data.tasks.filter(t=>t.id!==id);this.persist();return{pending:false};}
+ /** 清扫删除中任务：无 live run 的 pendingDelete 任务真正移除。在 run 收尾（execute/stop/onPiEvent）
+  *  与构造器（重启后 live 已置 interrupted）处调用；tick 不再触发它们（enabled=false）。 */
+ private sweepPendingDeletes(){const doomed=this.data.tasks.filter(t=>t.pendingDelete&&!this.data.runs.some(r=>r.taskId===t.id&&live(r)));
+  if(!doomed.length)return;const ids=new Set(doomed.map(t=>t.id));this.data.tasks=this.data.tasks.filter(t=>!ids.has(t.id));}
  private task(id:string){const t=this.data.tasks.find(t=>t.id===id);if(!t)throw Error('任务不存在');return t;}
  private workflow(id:string,cwd:string){const w=this.data.workflows.find(w=>w.id===id);if(!w)throw Error('工作流不存在');if(w.scope==='project'&&w.cwd!==cwd)throw Error('该工作流只适用于所属项目');return w;}
- runTask(id:string,trigger:'manual'|'schedule'='manual',scheduledAt?:number){const task=this.task(id);const workflow=task.workflowId?this.workflow(task.workflowId,task.cwd):undefined;return this.launch({task,workflow,cwd:task.cwd,args:task.args,permission:task.permission,model:task.model,thinking:task.thinking,trigger,scheduledAt,sessionMode:task.sessionMode});}
+ runTask(id:string,trigger:'manual'|'schedule'='manual',scheduledAt?:number){const task=this.task(id);if(task.pendingDelete)throw Error('任务已标记删除，等待本轮运行结束后移除');const workflow=task.workflowId?this.workflow(task.workflowId,task.cwd):undefined;return this.launch({task,workflow,cwd:task.cwd,args:task.args,permission:task.permission,model:task.model,thinking:task.thinking,trigger,scheduledAt,sessionMode:task.sessionMode});}
  runWorkflow(input:WorkflowLaunch){const cwd=directory(input.cwd);return this.launch({...input,cwd,workflow:this.workflow(input.id,cwd),trigger:'manual'});}
  private launch(input:{task?:AutomationTask;workflow?:SavedWorkflow;cwd:string;args:Record<string,string>;permission:WorkflowLaunch['permission'];model?:string;thinking?:WorkflowLaunch['thinking'];trigger:'manual'|'schedule';scheduledAt?:number;sessionMode?:'reuse'|'fresh'}){
   if(this.closed)throw Error('自动化服务正在关闭');if(!isAccessMode(input.permission))throw Error('访问模式无效');if(input.thinking&&!THINKING_LEVELS.includes(input.thinking))throw Error('思考等级无效');
@@ -165,7 +177,7 @@ export class AutomationService {
    }
    if(live(run))run.status='succeeded';
   }catch(error){if(live(run)){run.status='failed';run.error=String((error as Error).message||error);if(run.steps[run.stepIndex])run.steps[run.stepIndex].status='failed';}}
-  finally{run.endedAt=this.now();for(const step of run.steps)if(step.status==='running')step.status=run.status==='failed'?'failed':'stopped';this.persist();
+  finally{run.endedAt=this.now();for(const step of run.steps)if(step.status==='running')step.status=run.status==='failed'?'failed':'stopped';this.sweepPendingDeletes();this.persist();
    if(key){releaseLock?.();this.waiters.delete(key);if(this.lockedRun.get(key)===run)this.lockedRun.delete(key);if(chain&&this.sessionLocks.get(key)===chain)this.sessionLocks.delete(key);if(!reused)this.backend().close(key);}}
  }
  onPiEvent(event:PiEvent){
@@ -173,7 +185,7 @@ export class AutomationService {
   // 事件归因优先取当前持锁投递的 run：等锁中的 run 已写入 sessionKey，若按 runs 顺序
   // 匹配会抢走持锁 run 的事件（状态互串、结算丢失）。
   const run=this.lockedRun.get(key)??this.data.runs.find(r=>r.sessionKey===key&&(live(r)||r.status==='stopped'));if(!run)return;
-  if(event.type==='run'&&event.run.status==='stopping'&&live(run)){run.status='stopped';run.endedAt=this.now();this.persist();}
+  if(event.type==='run'&&event.run.status==='stopping'&&live(run)){run.status='stopped';run.endedAt=this.now();this.sweepPendingDeletes();this.persist();}
   if(run.status==='stopped'){if(event.type==='rpc'&&event.event.type==='agent_settled')setTimeout(()=>this.waiters.get(key)?.reject(Error('用户停止')),0);return;}
   if(event.type==='ui'&&['confirm','input','select','editor'].includes(event.request.method)){run.status='waiting';this.persist();}
   if(event.type==='rpc'){
@@ -198,16 +210,16 @@ export class AutomationService {
   }
   if(event.type==='closed'||event.type==='run'&&event.run.status==='error')this.waiters.get(key)?.reject(Error('pi 运行进程已退出'));
  }
- async stop(id:string){const run=this.data.runs.find(r=>r.id===id);if(!run||!live(run))return;run.status='stopped';run.endedAt=this.now();this.persist();
+ async stop(id:string){const run=this.data.runs.find(r=>r.id===id);if(!run||!live(run))return;run.status='stopped';run.endedAt=this.now();this.sweepPendingDeletes();this.persist();
   // 复用的会话是用户自己的：不 abort（会连用户正在跑的任务一起杀），只解除监护——
   // 当前步骤若已在用户会话里执行会自然跑完，剩余步骤因 !live 不再分发。
   if(run.sessionKey&&!run.reusedSession){try{await this.backend().stop(run.sessionKey);}finally{this.waiters.get(run.sessionKey)?.reject(Error('用户停止'));}return;}
   if(run.sessionKey)this.waiters.get(run.sessionKey)?.reject(Error('用户停止'));}
- tick(){if(this.closed)return;const now=this.now();for(const task of this.data.tasks){if(!task.enabled||!task.nextRunAt||task.nextRunAt>now)continue;const due=task.nextRunAt;
+ tick(){if(this.closed)return;const now=this.now();this.sweepPendingDeletes();for(const task of this.data.tasks){if(task.pendingDelete||!task.enabled||!task.nextRunAt||task.nextRunAt>now)continue;const due=task.nextRunAt;
    task.nextRunAt=task.schedule.kind==='interval'?due+(Math.floor((now-due)/(task.schedule.minutes*60000))+1)*task.schedule.minutes*60000:nextSchedule(task.schedule,now);if(!task.nextRunAt||task.endAt&&task.nextRunAt>task.endAt)task.enabled=false;
    if(task.endAt&&due>task.endAt||task.maxRuns&&task.runCount>=task.maxRuns){task.enabled=false;this.persist();continue;}
    this.persist();
    try{if(now-due>60000)throw Error('客户端未及时运行，已跳过错过的触发时间');this.runTask(task.id,'schedule',due);}catch(error){this.data.runs.unshift({id:randomUUID(),taskId:task.id,workflowId:task.workflowId,name:task.name,cwd:task.cwd,trigger:'schedule',status:'skipped',startedAt:now,endedAt:now,scheduledAt:due,error:String((error as Error).message||error),stepIndex:0,steps:[]});this.data.runs=this.data.runs.filter((r,i)=>i<500||live(r));this.persist();}
   }}
- dispose(){this.closed=true;clearInterval(this.timer);for(const run of this.data.runs)if(live(run)){run.status='interrupted';run.endedAt=this.now();run.error='客户端退出，任务未自动重放';for(const step of run.steps)if(step.status==='running')step.status='stopped';if(run.sessionKey)this.waiters.get(run.sessionKey)?.reject(Error(run.error));}this.persist();}
+ dispose(){this.closed=true;clearInterval(this.timer);for(const run of this.data.runs)if(live(run)){run.status='interrupted';run.endedAt=this.now();run.error='客户端退出，任务未自动重放';for(const step of run.steps)if(step.status==='running')step.status='stopped';if(run.sessionKey)this.waiters.get(run.sessionKey)?.reject(Error(run.error));}this.sweepPendingDeletes();this.persist();}
 }

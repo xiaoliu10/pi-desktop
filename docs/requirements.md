@@ -476,6 +476,25 @@
 
 **回归触发**：改 `automation-bridge.ts` 的 cancel 分支、`AutomationService.deleteTask/snapshot`、`extensions/desktop-schedule/index.mjs` 的工具描述（必须让模型知道可以传 name）。测试：`tests/pi-automation.test.ts`、`tests/desktop-schedule.test.ts`。
 
+### R-automation-03　运行中的定时任务可删除：先标记、本轮结束后移除
+
+**需求**：`desktop_schedule(action:"cancel")` 与自动化页删除一个**正在运行**的任务时，不得拒绝也不得假报已删除——标记 `pendingDelete` 并立即停用调度（不再触发后续运行），当前运行不受影响、自然跑完保留结论，run 收尾后由服务自动真正移除（2026-12-10 实报：每 5 分钟的自取消任务 6 轮 cancel 全部被拒，只能靠界面自动化在运行间隙删掉）。
+
+**背景**：旧 `deleteTask` 对「存在 live run 的任务」无条件拒绝（「请先停止此任务的运行」），而自取消场景下发起删除的会话本身就是那条 live run，构造上必然失败。原检查的实质意图是「防止运行中的 run 失去任务定义」，延迟删除保住定义直到 run 结束，实质意图不破。
+
+**验收**：
+- 运行中删除：`deleteTask` 返回 `{pending:true}`，任务保留且 `pendingDelete:true`、`enabled:false`；本轮 run 不被打断（不调 `backend.stop`），正常结算。
+- 收尾移除：run 结束（succeeded/failed）、手动 `stop()`、会话 `stopping` 事件、客户端重启把 live run 置 `interrupted`——任一收尾点后无 live run 即真正移除任务；运行记录保留。
+- 幂等与防复活：对已标记任务再次 delete 返回 `{pending:true}` 不报错；`toggle`/`saveTask`/`runTask` 一律拒绝（「任务已标记删除，等待本轮运行结束后移除」），tick 不再触发。
+- 无 live run 时删除行为不变：立即移除，返回 `{pending:false}`（R-automation-02 语义不变）。
+- bridge：运行中 cancel 返回 `{ok:true,pending:true,note:"本轮结束后自动移除，期间不再触发"}`，不带 `removed`——不假报成功；工具描述同步告知模型可自取消及其延迟语义。
+- UI：删除中任务卡片显示「删除中」徽标与「本轮结束后移除，不再触发」，不渲染启用开关，「立即运行」「编辑」禁用，删除按钮保持可用；正常任务渲染不受影响。
+- 回归：`tests/pi-automation.test.ts`（标记/继续执行/收尾移除/幂等/防复活/stop 收尾/立即删除/重启清扫）、`tests/desktop-schedule.test.ts`（bridge pending 返回）、`tests/automation-pending-delete.browser.cjs`（真实 Chromium：徽标/禁用/正常任务不受影响）。变异验证：去掉 `execute` finally 的清扫或 UI 的 pendingDelete 分支，对应用例必红。
+
+**状态**：实现与测试通过，待审查 / 发版验收。
+
+**回归触发**：改 `AutomationService` 的 deleteTask/toggle/saveTask/runTask/execute/stop/onPiEvent/tick/dispose/构造器、`automation-bridge.ts` cancel 分支、`src/shared/automation.ts` 的 `pendingDelete` 字段、`AutomationsPage.tsx` 任务卡片时必须同步本条。
+
 ### R-render-07　压缩中拒发完全静默，正文退回输入框
 
 **需求**：发送被 pi 内核以「压缩进行中」拒绝（`Cannot submit a prompt while compaction is in progress`）时，**不做任何错误呈现**——不写全局错误横幅、不写对话内错误卡；输入内容退回输入框，压缩结束后由用户自行重发（用户 2026-10-27 先要求进对话流，2026-10-28 进一步要求「都取消好了」）。
