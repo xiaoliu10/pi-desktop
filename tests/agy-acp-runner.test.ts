@@ -22,11 +22,11 @@ function workspace(): string {
 }
 
 /** A shim named `agy` that execs the fake agent, so the runner spawns it as `agy acp`. */
-function fakeBinary(dir: string, mode: string, trace?: string): string {
+function fakeBinary(dir: string, mode: string, trace?: string, ready?: string): string {
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-bin-'));
   cleanups.push(() => fs.rmSync(binDir, { recursive: true, force: true }));
   const shim = path.join(binDir, 'agy');
-  const env = [`FAKE_ACP_MODE=${mode}`, ...(trace ? [`FAKE_ACP_TRACE=${trace}`] : [])];
+  const env = [`FAKE_ACP_MODE=${mode}`, ...(trace ? [`FAKE_ACP_TRACE=${trace}`] : []), ...(ready ? [`FAKE_ACP_READY=${ready}`] : [])];
   fs.writeFileSync(shim, `#!/bin/sh\nexec env ${env.join(' ')} "${process.execPath}" "${fakeAgent}" "$@"\n`, { mode: 0o755 });
   return shim;
 }
@@ -71,6 +71,8 @@ function runRunner(opts: {
   prompt?: string;
   signal?: NodeJS.Signals;
   signalAfterMs?: number;
+  /** 确定性触发：等到该文件出现（fake agent 已收到 session/prompt）再发信号，不靠定时赌时序。 */
+  signalWhenFile?: string;
 }): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [runner], {
@@ -88,7 +90,20 @@ function runRunner(opts: {
     child.stdout.on('data', (c) => { stdout += c.toString(); });
     child.stderr.on('data', (c) => { stderr += c.toString(); });
     child.stdin.end(opts.prompt ?? 'create out.txt');
-    if (opts.signal) {
+    if (opts.signal && opts.signalWhenFile) {
+      const started = Date.now();
+      const poll = setInterval(() => {
+        if (!fs.existsSync(opts.signalWhenFile!)) {
+          if (Date.now() - started < 20000) return;
+          clearInterval(poll); // 等不到就按超时处理，由下方断言报错
+          child.kill(opts.signal!);
+          return;
+        }
+        clearInterval(poll);
+        child.kill(opts.signal!);
+      }, 20);
+      cleanups.push(() => clearInterval(poll));
+    } else if (opts.signal) {
       const timer = setTimeout(() => child.kill(opts.signal!), opts.signalAfterMs ?? 400);
       cleanups.push(() => clearTimeout(timer));
     }
@@ -222,12 +237,32 @@ describe('acp runner', { timeout: 30_000, hookTimeout: 30_000 }, () => {
   it('cancels the agent session when the runner is stopped', async () => {
     const cwd = workspace();
     const trace = path.join(cwd, 'trace.jsonl');
+    const ready = path.join(cwd, 'ready');
+    // 会话已建立（agent 已收到 session/prompt）后才停止：确定性落在「有 session 可取消」窗口。
+    // 旧写法固定 600ms 后发信号，负载下握手未完成 → 无 session 可取消，断言时红时绿。
     const r = await runRunner({
-      cwd, bin: fakeBinary(cwd, 'hang', trace), timeoutMs: 20000, signal: 'SIGTERM', signalAfterMs: 600,
+      cwd, bin: fakeBinary(cwd, 'hang', trace, ready), timeoutMs: 20000, signal: 'SIGTERM', signalWhenFile: ready,
     });
     expect(r.code).not.toBe(0);
     const entries = fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
     expect(entries.filter(e => e.in?.method).map(e => e.in.method)).toContain('session/cancel');
     expect(entries.some(e => e.signal === 'SIGTERM')).toBe(true);
+  });
+
+  // 握手完成前点停止：此时还没有 session，无从发送 session/cancel。正确契约是：
+  // 不进入 session/prompt（不启动任何工作）、非零退出、agent 进程树被清理。
+  // slow-new 让 session/new 延迟 1500ms 应答，300ms 处发停止即可确定性复现该窗口。
+  it('stopped before the handshake completes never starts a prompt', async () => {
+    const cwd = workspace();
+    const trace = path.join(cwd, 'trace.jsonl');
+    const r = await runRunner({
+      cwd, bin: fakeBinary(cwd, 'slow-new', trace), timeoutMs: 20000, signal: 'SIGTERM', signalAfterMs: 300,
+    });
+    expect(r.code).not.toBe(0);
+    const methods = fs.existsSync(trace)
+      ? fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(e => e.in?.method).map(e => e.in.method)
+      : [];
+    expect(methods).not.toContain('session/prompt');
+    expect(diagnostics(r.stderr).some(d => d.phase === 'cancelled' && d.signal === 'SIGTERM')).toBe(true);
   });
 });
