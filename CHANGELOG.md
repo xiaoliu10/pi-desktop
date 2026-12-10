@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- Scheduled tasks can now delete themselves while running. Asking the desktop_schedule tool to cancel a task that is currently executing no longer fails with "stop the task first": the task is marked for deletion, stops triggering new runs immediately, the current run finishes normally and keeps its result, and the task is removed automatically once that run ends. The automation page shows a "pending deletion" state and disables re-enabling, editing and manual runs until then.
+
+### 中文
+
+- 定时任务现在可以在运行中被删除。用 desktop_schedule 取消一个正在执行的任务不再被「请先停止此任务的运行」拒绝：任务会被标记为删除中，立即停止后续触发，当前一轮正常跑完并保留结果，本轮结束后自动真正移除。自动化页面对删除中的任务显示「删除中」状态，并在移除前禁用重新启用、编辑与立即运行。
+
 ## [0.1.66] - 2026-12-08
 
 ### English

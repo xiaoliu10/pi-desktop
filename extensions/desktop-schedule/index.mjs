@@ -38,7 +38,7 @@ export default function desktopSchedule(pi) {
       'The task is persisted by Desktop and survives this conversation ending; even a verbal promise in conversation does not.',
       'Rules: action=create needs name (short title), prompt (SELF-CONTAINED instructions — the task runs in a fresh session with NO memory of this conversation, so include repo paths, commands and acceptance criteria), and schedule: {kind:"once", at: ISO string or epoch ms} | {kind:"interval", minutes: 1-525600} | {kind:"cron", expression: 5-field, local timezone}.',
       'Optional permission "ask"|"autoedit"|"full" defaults to this session\'s and is capped at it; unattended tasks that must run tools need full access or they will stall on approval dialogs.',
-      'action=list takes no arguments; action=cancel needs the task id from list.',
+      'action=list takes no arguments; action=cancel needs the task id from list. Cancelling a currently-running task succeeds: it is marked pending-delete, stops triggering, and is removed automatically when its current run finishes.',
       'Never use this for work that should happen right now.',
     ].join(' '),
     parameters: {
