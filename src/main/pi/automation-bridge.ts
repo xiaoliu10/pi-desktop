@@ -11,7 +11,8 @@ function sameDir(a: string, b: string): boolean {
 /** Narrow surface of AutomationService the bridge needs (type-only: avoids a cycle). */
 export interface AutomationBridgeService {
   saveTask(task: AutomationTask): AutomationTask;
-  deleteTask(id: string): void;
+  /** 删除任务；返回 pending=true 表示任务运行中已标记删除（本轮结束后移除），未真正删除。 */
+  deleteTask(id: string): { pending: boolean };
   snapshot(): { tasks: AutomationTask[] };
 }
 
@@ -74,7 +75,10 @@ export function runAutomationBridge(service: AutomationBridgeService | undefined
         }
       }
       if (!target) return { ok: false, error: `找不到 id 或名称为「${query}」的定时任务`, tasks: tasks.map(t => ({ id: t.id, name: t.name })) };
-      service.deleteTask(target.id);
+      const { pending } = service.deleteTask(target.id);
+      // 运行中被删（R-automation-03）：不假报 removed、也不报错——明确告知已标记删除，
+      // 本轮结束后自动移除，期间不再触发。调用方（LLM）据此可向用户转述真实状态。
+      if (pending) return { ok: true, action, pending: true, note: `任务「${target.name}」正在运行，已标记删除：本轮结束后自动移除，期间不再触发` };
       return { ok: true, action, removed: { id: target.id, name: target.name } };
     }
     return { ok: false, error: 'action 只支持 create / list / cancel' };

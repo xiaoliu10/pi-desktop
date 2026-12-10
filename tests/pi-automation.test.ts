@@ -193,9 +193,72 @@ it('skips missed one-shot runs and does not replay them after restart',()=>{
  const h=setup();h.task({schedule:{kind:'once',at:h.now()+60000}});h.advance(180000);h.service.tick();expect(h.service.snapshot().runs[0].status).toBe('skipped');expect(h.service.snapshot().tasks[0].enabled).toBe(false);h.service.tick();expect(h.service.snapshot().runs).toHaveLength(1);
  const next=new AutomationService(path.join(h.root,'automation.json'),()=>h.backend as unknown as PiBackend,()=>{},h.now);services.push(next);next.tick();expect(next.snapshot().runs).toHaveLength(1);
 });
-it('pauses schedules, enforces run limits and does not delete running definitions',async()=>{
+it('pauses schedules and enforces run limits',async()=>{
  const h=setup(),task=h.task({maxRuns:1});h.service.toggle(task.id);h.advance(120000);h.service.tick();expect(h.backend.connect).not.toHaveBeenCalled();h.service.toggle(task.id);h.advance(60000);h.service.tick();await vi.waitFor(()=>expect(h.backend.prompt).toHaveBeenCalledTimes(1));expect(h.service.snapshot().tasks[0].enabled).toBe(false);
- expect(()=>h.service.deleteTask(task.id)).toThrow('先停止');expect(()=>h.service.toggle(task.id)).toThrow('上限');h.settle('run-1');
+ expect(()=>h.service.toggle(task.id)).toThrow('上限');h.settle('run-1');
+});
+
+// R-automation-03：运行中的任务可删除——先标记 pendingDelete（停止后续触发、本轮自然跑完），
+// run 收尾后自动真正移除；不再抛「请先停止此任务的运行」。
+it('marks a running task pending-delete; the current run finishes and the task is then removed',async()=>{
+ const h=setup(),task=h.task();
+ h.advance(61000);h.service.tick();
+ await vi.waitFor(()=>expect(h.backend.prompt).toHaveBeenCalledTimes(1));
+ const result=h.service.deleteTask(task.id);
+ expect(result).toEqual({pending:true});
+ const snap=h.service.snapshot();
+ expect(snap.tasks.find(t=>t.id===task.id)?.pendingDelete).toBe(true);
+ expect(snap.tasks.find(t=>t.id===task.id)?.enabled).toBe(false);
+ // 本轮不受影响：不停止运行中的会话，步骤正常结算
+ expect(h.backend.stop).not.toHaveBeenCalled();
+ h.settle('run-1');
+ await vi.waitFor(()=>expect(h.service.snapshot().runs.find(r=>r.sessionKey==='run-1')?.status).toBe('succeeded'));
+ // 收尾：任务真正移除，运行记录保留
+ await vi.waitFor(()=>expect(h.service.snapshot().tasks.find(t=>t.id===task.id)).toBeUndefined());
+ expect(h.service.snapshot().runs.some(r=>r.taskId===task.id)).toBe(true);
+});
+
+it('pending-delete is idempotent and cannot be revived via toggle/saveTask/runTask',async()=>{
+ const h=setup(),task=h.task();
+ h.advance(61000);h.service.tick();
+ await vi.waitFor(()=>expect(h.backend.prompt).toHaveBeenCalledTimes(1));
+ expect(h.service.deleteTask(task.id)).toEqual({pending:true});
+ expect(h.service.deleteTask(task.id)).toEqual({pending:true}); // 幂等，不报错
+ expect(()=>h.service.toggle(task.id)).toThrow('已标记删除');
+ expect(()=>h.service.runTask(task.id)).toThrow('已标记删除');
+ const marked=h.service.snapshot().tasks.find(t=>t.id===task.id)!;
+ expect(()=>h.service.saveTask({...marked})).toThrow('已标记删除');
+ expect(h.service.snapshot().tasks.find(t=>t.id===task.id)?.pendingDelete).toBe(true);
+ h.settle('run-1');
+ await vi.waitFor(()=>expect(h.service.snapshot().tasks.find(t=>t.id===task.id)).toBeUndefined());
+});
+
+it('removes the task when a pending-delete run is stopped manually',async()=>{
+ const h=setup(),task=h.task();
+ h.advance(61000);h.service.tick();
+ await vi.waitFor(()=>expect(h.backend.prompt).toHaveBeenCalledTimes(1));
+ h.service.deleteTask(task.id);
+ const runId=h.service.snapshot().runs.find(r=>r.taskId===task.id)!.id;
+ await h.service.stop(runId);
+ await vi.waitFor(()=>expect(h.service.snapshot().tasks.find(t=>t.id===task.id)).toBeUndefined());
+ expect(h.service.snapshot().runs.find(r=>r.id===runId)?.status).toBe('stopped');
+});
+
+it('deleting an idle task removes it immediately (unchanged behavior)',()=>{
+ const h=setup(),task=h.task();
+ expect(h.service.deleteTask(task.id)).toEqual({pending:false});
+ expect(h.service.snapshot().tasks.find(t=>t.id===task.id)).toBeUndefined();
+});
+
+it('sweeps pending-delete tasks whose runs were interrupted by a restart',async()=>{
+ const h=setup(),task=h.task();
+ h.advance(61000);h.service.tick();
+ await vi.waitFor(()=>expect(h.backend.prompt).toHaveBeenCalledTimes(1));
+ h.service.deleteTask(task.id);
+ // 不结算本轮，直接从落盘文件恢复：构造器把 live run 置 interrupted → 标记任务必须被清扫
+ const next=new AutomationService(path.join(h.root,'automation.json'),()=>h.backend as unknown as PiBackend,()=>{},h.now);services.push(next);
+ expect(next.snapshot().runs[0].status).toBe('interrupted');
+ expect(next.snapshot().tasks.find(t=>t.id===task.id)).toBeUndefined();
 });
 it('stops an approval-waiting workflow without dispatching the next step',async()=>{
  const h=setup(),w=h.workflow();const run=h.service.runWorkflow({id:w.id,cwd:h.root,args:{target:'src'},permission:'ask'});
