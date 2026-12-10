@@ -93,6 +93,7 @@ PI Desktop 通过 pi 的 RPC 模式驱动本地 pi。CLI 会话从磁盘发现�
 <table>
 <thead><tr><th>版本</th><th>发布内容</th></tr></thead>
 <tbody>
+<tr><td><strong>0.1.67</strong></td><td>运行中的定时任务可以直接删除：先标记、立即停止后续触发、当前一轮正常跑完后自动移除。编排与计划会话现在支持技能与模板命令，编排会话的斜杠菜单只列出可用的命令。停止 Antigravity 子代理时，它会先得到一个短暂宽限期处理取消通知再被终止，能做完自己的收尾。</td></tr>
 <tr><td><strong>0.1.66</strong></td><td>「设置 → 子代理」可查询本机 Antigravity CLI 账号额度（按模型组查看剩余比例与重置时间）。修复自动更新被删不掉的 <code>.update-old</code> 残留中断的问题：残留清理改为 best-effort，更新始终能完成。</td></tr>
 <tr><td><strong>0.1.65</strong></td><td>内置 pi 升级到 1.8.0，并支持本机 pi 1.8.x：可连接拒绝 <code>initialize</code> 的无状态 MCP 服务器，子代理用量可计入会话统计，多种供应商错误会自动重试。自定义 <code>models.json</code> 里用 <code>"api": "openrouter-images"</code> 配置 chat-completions 图像模型的条目需改为 <code>"openrouter-chat-images"</code>。</td></tr>
 <tr><td><strong>0.1.64</strong></td><td>可选把独立子代理交给本机 Antigravity（agy，官方 ACP 接口），CLI 缺失/失败/超时自动回退 Pi 子代理，面板实时显示其文本与最终答案。模型配置被外部改写后目录自动刷新，模型设置页支持滚动。编排相位不再改动你的访问模式、不再显示角色时间线，「始终允许本项目」对扩展工具真正生效。</td></tr>
@@ -102,7 +103,6 @@ PI Desktop 通过 pi 的 RPC 模式驱动本地 pi。CLI 会话从磁盘发现�
 <tr><td><strong>0.1.60</strong></td><td>已有会话可保留草稿和历史切换到 Orchestrator。在当前对话中查看目标列表，选择要聚焦的目标。</td></tr>
 <tr><td><strong>0.1.59</strong></td><td>在「设置 → 模型」配置规划者与执行者，然后在新会话中选择 Orchestrator。展开时间线即可查看每次角色交接。</td></tr>
 <tr><td><strong>0.1.58</strong></td><td><ul><li>新任务显示项目配置的模型。如果运行时选中的供应商或模型不同，Desktop 会在发送首条消息前列出两者。确认只对当前会话生效。新任务页手选的模型只使用一次。</li><li>内置 pi 升至 1.7.0，并支持本机 pi 1.7.x。使用已移除的安装遥测 API 的第三方扩展需要适配。</li></ul></td></tr>
-<tr><td><strong>0.1.57</strong></td><td><ul><li>内置 pi 升至 1.6.1。如果你之前开启了缓存未命中提示，用 1.6.1 保存设置后退回 1.6.0，需要手动重新开启该提示。</li><li>项目侧栏折叠后，聊天区收回宽度。隧道重连后会清除之前的错误提示。</li></ul></td></tr>
 </tbody>
 </table>
 
