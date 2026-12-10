@@ -49,10 +49,21 @@ const killTree = (signal) => {
 
 let child;
 let settled = false;
-const finish = (code, payload) => {
+// 发过 session/cancel 的路径给 agent 一个宽限期：写完取消通知就立刻 SIGTERM 时，
+// agent 可能正在执行工具调用（事件循环被占用），还没读到那一行就被杀，来不及做自己的
+// 清理（取消子任务/释放资源）。宽限期上限内先让它处理取消，SIGKILL 硬兜底不变。
+const CANCEL_GRACE_MS = 400;
+const finish = (code, payload, graceMs = 0) => {
   if (settled) return;
   settled = true;
   if (payload) diag(payload);
+  if (graceMs > 0) {
+    setTimeout(() => killTree('SIGTERM'), graceMs).unref();
+    setTimeout(() => killTree('SIGKILL'), graceMs + 200).unref();
+    // 不 unref：这个 timer 擑住事件循环直到按指定退出码退出（否则 handle 全 unref 后 Node 自然退出 code 0）。
+    setTimeout(() => process.exit(code), graceMs + 1500);
+    return;
+  }
   killTree('SIGTERM');
   // Give the agent a moment to exit, then make sure nothing is left behind.
   setTimeout(() => killTree('SIGKILL'), 200).unref();
@@ -184,15 +195,17 @@ async function main() {
 
   const timer = TIMEOUT_MS > 0
     ? setTimeout(() => {
+      const cancelled = Boolean(sessionId);
       if (sessionId) { try { notify('session/cancel', { sessionId }); } catch { /* closing */ } }
-      finish(EXIT.timeout, { phase: 'timeout', timeoutMs: TIMEOUT_MS });
+      finish(EXIT.timeout, { phase: 'timeout', timeoutMs: TIMEOUT_MS }, cancelled ? CANCEL_GRACE_MS : 0);
     }, TIMEOUT_MS)
     : undefined;
 
   const stop = (signal) => {
+    const cancelled = Boolean(sessionId);
     if (sessionId) { try { notify('session/cancel', { sessionId }); } catch { /* closing */ } }
     diag({ phase: 'cancelled', signal });
-    finish(EXIT.startup, { phase: 'cancelled', signal });
+    finish(EXIT.startup, { phase: 'cancelled', signal }, cancelled ? CANCEL_GRACE_MS : 0);
   };
   process.on('SIGTERM', () => stop('SIGTERM'));
   process.on('SIGINT', () => stop('SIGINT'));

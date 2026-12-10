@@ -22,11 +22,11 @@ function workspace(): string {
 }
 
 /** A shim named `agy` that execs the fake agent, so the runner spawns it as `agy acp`. */
-function fakeBinary(dir: string, mode: string, trace?: string, ready?: string): string {
+function fakeBinary(dir: string, mode: string, trace?: string, ready?: string, extraEnv: Record<string, string> = {}): string {
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-bin-'));
   cleanups.push(() => fs.rmSync(binDir, { recursive: true, force: true }));
   const shim = path.join(binDir, 'agy');
-  const env = [`FAKE_ACP_MODE=${mode}`, ...(trace ? [`FAKE_ACP_TRACE=${trace}`] : []), ...(ready ? [`FAKE_ACP_READY=${ready}`] : [])];
+  const env = [`FAKE_ACP_MODE=${mode}`, ...(trace ? [`FAKE_ACP_TRACE=${trace}`] : []), ...(ready ? [`FAKE_ACP_READY=${ready}`] : []), ...Object.entries(extraEnv).map(([k, v]) => `${k}=${v}`)];
   fs.writeFileSync(shim, `#!/bin/sh\nexec env ${env.join(' ')} "${process.execPath}" "${fakeAgent}" "$@"\n`, { mode: 0o755 });
   return shim;
 }
@@ -264,5 +264,25 @@ describe('acp runner', { timeout: 30_000, hookTimeout: 30_000 }, () => {
       : [];
     expect(methods).not.toContain('session/prompt');
     expect(diagnostics(r.stderr).some(d => d.phase === 'cancelled' && d.signal === 'SIGTERM')).toBe(true);
+  });
+
+  // 取消通知必须先于终止信号被 agent 处理。真实 agent 在跑工具调用时事件循环被占用，
+  // stdin 里的 session/cancel 读不到；旧实现写完 cancel 立刻 SIGTERM，agent 还没读到那一行就被杀，
+  // 来不及做自己的清理（取消子任务/释放资源）。FAKE_ACP_BUSY_MS=300 确定性复现该竞态。
+  it('lets the agent process session/cancel before it is terminated', async () => {
+    const cwd = workspace();
+    const trace = path.join(cwd, 'trace.jsonl');
+    const ready = path.join(cwd, 'ready');
+    const r = await runRunner({
+      cwd, bin: fakeBinary(cwd, 'hang', trace, ready, { FAKE_ACP_BUSY_MS: '300' }), timeoutMs: 20000,
+      signal: 'SIGTERM', signalWhenFile: ready,
+    });
+    expect(r.code).not.toBe(0);
+    const entries = fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+    expect(entries.filter(e => e.in?.method).map(e => e.in.method)).toContain('session/cancel');
+    // agent 是先处理了取消、之后才收到终止信号
+    const cancelAt = entries.findIndex(e => e.in?.method === 'session/cancel');
+    const sigAt = entries.findIndex(e => e.signal === 'SIGTERM');
+    expect(sigAt).toBeGreaterThan(cancelAt);
   });
 });

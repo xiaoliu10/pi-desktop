@@ -26,6 +26,9 @@ const request = (method, params) => new Promise((resolve) => {
 });
 
 const lines = readline.createInterface({ input: process.stdin });
+// FAKE_ACP_BUSY_MS：收到 session/prompt 后同步忙等 N 毫秒，模拟 agent 正在执行工具调用
+// （事件循环被占用，stdin 里的 session/cancel 读不到）——确定性复现“写完 cancel 就 SIGTERM”的竞态。
+const busyMs = Number(process.env.FAKE_ACP_BUSY_MS || 0);
 lines.on('line', async (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
@@ -69,6 +72,7 @@ lines.on('line', async (line) => {
   if (msg.method === 'session/prompt') {
     if (mode === 'hang') {
       if (readyFile) fs.writeFileSync(readyFile, String(process.pid));
+      if (busyMs > 0) { const until = Date.now() + busyMs; while (Date.now() < until) { /* busy: agent is running a tool */ } }
       return; // never answer: drives the timeout path
     }
     if (mode === 'prompt-error') {

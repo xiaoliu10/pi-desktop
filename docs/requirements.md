@@ -830,6 +830,7 @@
 - 回退四类：不可用（CLI 缺失）、启动失败（含 `Authentication required`）、非零退出、超时 → 用 Pi 子代理重跑同一任务，输出明示「已回退到 Pi 子代理」及原因。**正常完成不回退**（含模型内容级拒绝、token 上限）；**用户停止/中断不重试**。
 - 权限映射按会话当前访问模式：fullAccess 自动批准；ask 弹桌面审批卡片；autoEdit 只放行**真实路径**位于工作目录内的编辑（符号链接指向区外一律审批）与只读类，执行命令/目录外/无位置写操作要审批；plan 拒绝写。只选一次性选项，**不代替用户做「始终允许」**。桥不可达/令牌不符/UI 异常一律 fail-closed 拒绝。
 - 停止/超时真正终止 agy 进程树（发 `session/cancel` 后整组终止：POSIX 进程组 / Windows taskkill /T，覆盖 agent 自己拉起的孙进程）；SIGTERM 后 runner 与其 agy 子进程均无残留（按本进程树 PID 核对，不用全局进程名匹配）。
+- **取消通知必须有机会被 agent 处理**：`session/cancel` 写出后不得立刻 SIGTERM——agent 正在执行工具调用时事件循环被占用，读不到那一行就被杀，无法做自己的清理（取消子任务/释放资源）。发出取消的路径（用户停止、超时）给 agent 一个宽限期（400ms）再发 SIGTERM，SIGKILL 硬兜底仍在（宽限期 +200ms）；未发出取消的失败路径不变（立即终止，不拖慢）。退出码必须仍为指定值（timeout=13 / cancelled=11），不得因 handle 全部 unref 而自然退出 0。
 - **跨平台启动**：profile 一律 `command: <runtime node>` + `args: [<runner>]`（node 在 Windows 为 node.exe），不依赖 `.cjs` 的 shebang/可执行位或 PATH 上的外部 node；含空格/反斜杠路径按 YAML 双引号标量输出。
 - 回退子代理仍走 pi-subagents 原生 runner，保留其审批、隔离、转录与取消语义（不得用裸 `pi -p` 冒充）。
 - **面板可见性**：external-cli 子代理没有 pi 会话文件，转录必须投影 runner 留存日志（工具步/权限裁决/回合结束/超时/取消/失败原因），不得显示空子会话；投影走与子会话尾读同一读纪律（受信 async 根包含性、拒绝符号链接祖先、`O_NOFOLLOW`、fd 身份校验、体积上限），未知/畸形日志行一律跳过不推测。
@@ -837,6 +838,8 @@
 **回归**：`tests/agy-acp.test.ts`（路由/权限/失败分类纯函数 21 项）、`tests/agy-acp-runner.test.ts`（假 ACP 进程驱动真实 runner：成功/拒绝/缺 CLI/认证失败/会话错误/回合失败/超时取消/权限允许拒绝/无桥 fail-closed/SIGTERM 取消，11 项）、`tests/agy-routing.test.ts`（随包扩展 7 项）、`tests/agy-service.test.ts`（profile 自愈/不覆盖用户同名 agent/CLI 探测/审批桥 14 项）、`tests/agy-fallback-workflow.test.ts`（四类失败回退 + 正常/停止不回退，9 项）、`tests/agy-child-log.test.ts`（面板日志投影：进度/权限/终态/超时取消/无日志保留原错误/畸形跳过/符号链接越界拒读，6 项；反向验证禁用投影 4 红）、`tests/agy-settings.browser.cjs`（真实 Chromium：开关默认关/读写对称/未安装提示/保存失败不乐观/审批卡片允许拒绝回桥；反向验证改成乐观更新即红）。
 
 **回归（2026-12-03 审计整改补充）**：tests/agy-acp.test.ts 增 symlink 越权用例（工作区内符号链接指向区外的编辑必须走审批，realPathSafe 逐级回退解析）；tests/agy-acp-runner.test.ts 增消息块落日志用例；tests/agy-child-log.test.ts 增消息聚合（流式文本成一条、上限保尾）与真实中段快照用例；tests/agy-process-tree.test.ts 增进程组终止用例（agent 孙进程不残留）。
+
+**回归（2026-12-10 发版阻塞修复）**：tests/agy-acp-runner.test.ts 的停止类用例改为确定性触发（fake agent 收到 `session/prompt` 后写 ready 标记，测试等到标记再发信号），不再用「固定 600ms 后假定握手已完成」（负载下会 ENOENT 假红，已在 v0.1.66/v0.1.67 基线复现）；新增「握手前停止不发 prompt」与「agent 忙等 300ms 时仍能先处理 cancel 再被终止」（`FAKE_ACP_BUSY_MS`）两条守卫；变异验证：去掉宽限期（回到立即 SIGTERM）→ 后者必红。
 
 **回归（2026-12-02 复核补充）**：`tests/agy-fallback-e2e.test.ts`（真实 runner 四类退出码 10/11/12/13 → 真实 workflow 回退判定，6 项）、`tests/agy-process-tree.test.ts`（SIGTERM 后本进程树无残留）、`agy-service.test.ts` 增跨平台启动契约（node+args 数组、含空格路径引号、autoEdit 目录外编辑走审批）、`agy-child-log.test.ts` 增真实 runner 进程 stderr → 面板投影链路。
 
