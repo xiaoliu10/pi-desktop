@@ -13,6 +13,16 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 - 长回答里的文件链接不再从中间断掉。部分上游分片会把一条回复拆成多个相邻文本块，切点落在 Markdown 链接中间时，聊天区只剩「顺序 (…/File.java:1279)」这样的孤行残片。现在同一条回复内相邻的文本块会先合并再渲染，完整链接及任何跨分片的行内 Markdown 都能正常显示；两条独立回复仍然各自成段。
 
+## [0.1.68] - 2026-12-11
+
+### English
+
+- Bundled pi is upgraded to 1.9.1 (from 1.8.0). The system prompt now names the model it is sent to, slow resizes of long transcripts are fixed, and pi no longer hangs on exit when a stdio MCP server left a process holding its output open. Pi 1.9.0 adds Google AI Ultra plan sign-in, codemode api() lookup and ranked/labelled models. The local pi compatibility window widens to [0.85.1, 1.10.0).
+
+### 中文
+
+- 内置 pi 从 1.8.0 升级到 1.9.1：系统提示词会随模型切换标注目标模型，修复长转录窗口缩放缓慢，MCP stdio 服务残留进程导致退出卡住的问题也已修复。pi 1.9.0 新增 Google AI Ultra 套餐登录、codemode api() 查找与模型排序标签。本机 pi 兼容区间放宽到 [0.85.1, 1.10.0)。
+
 ## [0.1.67] - 2026-12-10
 
 ### English
