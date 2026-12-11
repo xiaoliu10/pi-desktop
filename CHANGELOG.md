@@ -7,10 +7,12 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ### English
 
+- Orchestrator sessions can use extension slash commands again, most importantly `/goal` (pi-goal-x): while the session is idle such a command runs its own turn flow (goal drafting, checkpoints) and the orchestrator stays out of its way instead of rejecting it, so the command is also visible in the slash menu again. While an orchestrator task is unfinished (running, mid-dispatch, or left non-terminal by a settle self-heal) these commands are still refused - they would interrupt or be mis-claimed by the executor's turn - and stay hidden from the menu while running. Unknown slash commands are likewise refused while a task is unfinished, in case a stale command table mislabels a real extension command. Plan mode keeps rejecting slash commands as before.
 - Long answers no longer lose their file links mid-sentence. Some upstream providers deliver one reply as several adjacent text blocks, and when the split landed inside a Markdown link the chat showed a dangling fragment like "write order (…/File.java:1279)" instead of the link. Adjacent text blocks of the same reply are now merged before rendering, so the whole link — and any other inline Markdown spanning a split — renders intact. Separate replies stay separate.
 
 ### 中文
 
+- 编排会话重新支持扩展命令，最典型的是 `/goal`（pi-goal-x）：会话空闲时命令自管回合流（目标起草、检查点），编排状态机保持被动而非拒绝，斜杠菜单也因此重新显示这些命令。编排任务尚未结束（运行中、派发窗口、或结算自愈留下的非终态残留）时仍然拒绝扩展命令（会插入或被误认领进执行者回合），运行中菜单也隐藏它们；任务未结束时未入表的斜杠命令同样拒绝，以防陈旧命令表把真扩展命令误判为普通文本。计划模式对斜杠命令的拒绝行为不变。
 - 长回答里的文件链接不再从中间断掉。部分上游分片会把一条回复拆成多个相邻文本块，切点落在 Markdown 链接中间时，聊天区只剩「顺序 (…/File.java:1279)」这样的孤行残片。现在同一条回复内相邻的文本块会先合并再渲染，完整链接及任何跨分片的行内 Markdown 都能正常显示；两条独立回复仍然各自成段。
 
 ## [0.1.68] - 2026-12-11

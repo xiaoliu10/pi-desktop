@@ -1,7 +1,7 @@
-// R-collab-08：编排会话的斜杠菜单只展示文本展开类命令（skill/prompt 模板），
-// 扩展命令被过滤（后端会拒绝，点了才报错违背「编排对编辑器无感」）；普通会话不受影响。
+// R-collab-08（2026-12-11 修订）：编排会话空闲时斜杠菜单展示全部命令（扩展命令走
+// 「跳过 begin、编排被动」，/goal 可用）；任务运行中过滤扩展命令（会插入执行者回合被拒绝）。
 // Vite at :5175; playwright-cli -s=orchslash run-code --filename tests/orchestrator-slash.browser.cjs
-// 破坏-恢复：去掉 PiReplicaApp slashCommands memo 的 visibleSlashCommands 分支，本测试必挂。
+// 破坏-恢复：把 PiReplicaApp 的 taskRunning 参数写死成 true（或删掉过滤分支入参），本测试必挂。
 async (page) => {
   await page.route('http://127.0.0.1:5175/orchestrator-slash', route => route.fulfill({ contentType: 'text/html', body: '<div id="root" class="pireplica"></div><script type="module">import R from "/@react-refresh";R.injectIntoGlobalHook(window);window.$RefreshReg$=()=>{};window.$RefreshSig$=()=>t=>t;window.__vite_plugin_react_preamble_installed__=true;</script>' }));
   await page.goto('http://127.0.0.1:5175/orchestrator-slash');
@@ -52,9 +52,21 @@ async (page) => {
   await page.keyboard.type('/');
   await page.locator('.pi-composer__popup').waitFor({ timeout: 5000 });
   const items = await page.evaluate(() => [...document.querySelectorAll('.pi-composer__popup .pi-composer__optname')].map(b => b.textContent.trim()));
-  // 编排会话：/new、/compact、/reload + 技能；扩展命令 goal 必须被过滤
+  // 编排会话空闲：全部命令可见（含扩展命令 /goal——R-collab-08 修订后可用）
   if (!items.includes('/skill:demo')) throw new Error('编排会话应展示技能命令 /skill:demo，实际: ' + JSON.stringify(items));
-  if (items.some(n => n === '/goal')) throw new Error('编排会话应过滤扩展命令 /goal，实际: ' + JSON.stringify(items));
+  if (!items.includes('/goal')) throw new Error('编排会话空闲应展示扩展命令 /goal（编排被动路径），实际: ' + JSON.stringify(items));
+  // 任务运行中：扩展命令被过滤（会插入执行者回合被后端拒绝，不给必然失败的选项）
+  await page.evaluate(() => {
+    const { usePiStore } = window.__storeRef;
+    const running = { ...usePiStore.getState().runs[0], status: 'running' };
+    usePiStore.setState({ runs: [running] });
+  });
+  await page.click('textarea');
+  await page.keyboard.type('/');
+  await page.locator('.pi-composer__popup').waitFor({ timeout: 5000 });
+  const runningItems = await page.evaluate(() => [...document.querySelectorAll('.pi-composer__popup .pi-composer__optname')].map(b => b.textContent.trim()));
+  if (runningItems.some(n => n === '/goal')) throw new Error('编排任务运行中应过滤扩展命令 /goal，实际: ' + JSON.stringify(runningItems));
+  if (!runningItems.includes('/skill:demo')) throw new Error('编排任务运行中仍应展示技能命令，实际: ' + JSON.stringify(runningItems));
   // 普通会话：同一命令表不过滤（切回普通 run 快照）
   await page.evaluate(() => {
     const { usePiStore } = window.__storeRef;

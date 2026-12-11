@@ -426,15 +426,15 @@ it('slash commands: refreshCommands re-pulls on demand, never shrinks, and dedup
  const { backend, events } = setup();
  const run = await backend.connect({ cwd: '/', trustProject: false, permission: 'ask' });
  expect(backend.runs()[0].commands.map(c => c.name)).toEqual(['hello']);
- // 第 2 次拉取（fake 迟加载列表）：3 条 + desktop-retry 被滤 → 3 条。
- expect(await backend.refreshCommands(run.key)).toBe(4);
- expect(backend.runs()[0].commands.map(c => c.name)).toEqual(['hello', 'goal', 'goal-resume', 'skill:demo']);
+ // 第 2 次拉取（fake 迟加载列表）：4 条 + desktop-retry 被滤 → 4 条。
+ expect(await backend.refreshCommands(run.key)).toBe(5);
+ expect(backend.runs()[0].commands.map(c => c.name)).toEqual(['hello', 'goal', 'goal-list', 'goal-resume', 'skill:demo']);
  // 第 3 次拉取结果不再多于当前：不广播、不回退。
  const namesBefore = backend.runs()[0].commands.map(c => c.name);
- expect(await backend.refreshCommands(run.key)).toBe(4);
+ expect(await backend.refreshCommands(run.key)).toBe(5);
  // 不回退：重复拉取后命令集合保持稳定（迟加载复检/按需拉取幂等）。
  expect(backend.runs()[0].commands.map(c => c.name)).toEqual(namesBefore);
- expect(backend.runs()[0].commands.map(c => c.name)).toEqual(['hello', 'goal', 'goal-resume', 'skill:demo']);
+ expect(backend.runs()[0].commands.map(c => c.name)).toEqual(['hello', 'goal', 'goal-list', 'goal-resume', 'skill:demo']);
  void run;
 });
 it('compaction_end with result emits compaction-record (after tokens backfill anchor)',async()=>{
@@ -629,17 +629,106 @@ it('orchestrator sessions accept skill commands and run them as plain text', asy
  await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'));
 });
 
-it('orchestrator sessions still reject extension commands without a half-started task', async () => {
+it('orchestrator sessions run no-turn extension commands without claiming them as tasks', async () => {
  const { root, backend } = setup();
  const pair = { planner: { provider: 'test', modelId: 'fake-model' }, executor: { provider: 'test', modelId: 'fake-model' }, reworkLimit: 0 };
  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pair });
  await backend.refreshCommands(run.key);
- await expect(backend.prompt(run.key, '/goal 做一个工作台', 'followUp')).rejects.toThrow('编排模式');
+ // 纯 notify 类扩展命令（handled，不产生任何回合）：放行且编排不 begin —— 旧设计
+ // （begin 先于 disposition）会把任务挂在 planning 永久等待（挂死根因）。
+ await backend.prompt(run.key, '/goal-list', 'followUp');
  expect(backend.runs()[0].orchestrator?.taskId).toBeUndefined();
  expect(backend.runs()[0].status).toBe('idle');
- // 拒绝后仍可正常发起编排任务（不留死状态）
+ // 随后普通输入仍可正常发起编排任务（状态机零侵入）。
  await backend.prompt(run.key, '普通任务', 'followUp');
  await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'));
+});
+
+it('orchestrator sessions run turn-starting extension commands passively (goal drafting flow)', async () => {
+ const { root, backend } = setup();
+ const pair = { planner: { provider: 'test', modelId: 'fake-model' }, executor: { provider: 'test', modelId: 'fake-model' }, reworkLimit: 0 };
+ const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pair });
+ await backend.refreshCommands(run.key);
+ // /goal 语义：handled + sendUserMessage 异步起真回合（fake-pi 延时起回合模拟）。
+ // 编排不认领（无 taskId），回合作为普通回合跑完，会话回到 idle。
+ await backend.prompt(run.key, '/goal 做一个工作台', 'followUp');
+ expect(backend.runs()[0].orchestrator?.taskId).toBeUndefined();
+ await vi.waitFor(() => expect(backend.runs()[0].status).toBe('idle'));
+ expect(backend.runs()[0].orchestrator?.taskId).toBeUndefined();
+ // 后续普通输入照常 begin，编排状态机不受命令回合影响。
+ await backend.prompt(run.key, '普通任务', 'followUp');
+ await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'));
+});
+
+it('orchestrator running task rejects extension commands that would steer the executor turn', async () => {
+ const { root, backend } = setup();
+ const pair = { planner: { provider: 'test', modelId: 'fake-model' }, executor: { provider: 'test', modelId: 'fake-model' }, reworkLimit: 0 };
+ const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pair });
+ await backend.refreshCommands(run.key);
+ await backend.prompt(run.key, '/stuck', 'followUp');
+ await vi.waitFor(() => expect(backend.runs()[0].status).toBe('running'));
+ // 任务运行中扩展命令会插入执行者回合 → 明确拒绝，不排队不透传。
+ await expect(backend.prompt(run.key, '/goal 中途插话', 'steer')).rejects.toThrow('编排任务进行中');
+ await backend.stop(run.key);
+ await vi.waitFor(() => expect(['idle','stopping'].includes(backend.runs()[0].status)).toBe(true));
+ // 假 running 自愈/停止后任务不再卡死：后续普通输入可正常开任务。
+ await backend.prompt(run.key, '普通任务', 'followUp');
+ await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'));
+});
+
+it('orchestrator idle with a leftover non-terminal task rejects extension commands (no phantom handoff)', async () => {
+ const { root, backend } = setup();
+ const pair = { planner: { provider: 'test', modelId: 'fake-model' }, executor: { provider: 'test', modelId: 'fake-model' }, reworkLimit: 0 };
+ const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pair });
+ await backend.refreshCommands(run.key);
+ // 生产自愈路径：/stuck 假 running → forceSettle 置 idle 但不推进状态机，
+ // 留下「idle + 任务 phase=planning 非终态 + taskId 残留」。审查 P0 复现形状。
+ await backend.prompt(run.key, '/stuck', 'followUp');
+ await vi.waitFor(() => expect(backend.runs()[0].status).toBe('running'));
+ const internals = (backend as any).active.get(run.key);
+ await (backend as any).forceSettle(internals);
+ await vi.waitFor(() => expect(backend.runs()[0].status).toBe('idle'));
+ expect(internals.orchestrator.taskId).toBeTruthy();
+ expect(internals.orchestrator.machine.task(internals.orchestrator.taskId).phase).toBe('planning');
+ const request = internals.client.request.bind(internals.client);
+ const before = (await request('prompt_log')).length;
+ // 修前：idle 判据放行 → 命令回合 settle 被当作旧任务结算 → 凭空派发 handoff。
+ // 修后：任务非终态即「活跃」，拒绝并提示先停止，不产生任何新 prompt。
+ await expect(backend.prompt(run.key, '/goal-list', 'followUp')).rejects.toThrow('编排任务进行中');
+ expect((await request('prompt_log')).length).toBe(before);
+ // 停止取消旧任务后，扩展命令恢复可用（被动路径）。
+ await backend.stop(run.key);
+ await vi.waitFor(() => expect(backend.runs()[0].status).toBe('idle'));
+ await backend.prompt(run.key, '/goal-list', 'followUp');
+ expect(backend.runs()[0].orchestrator?.taskId).toBe(internals.orchestrator.taskId); // 不新建任务
+});
+
+it('orchestrator dispatching window (idle but task non-terminal) rejects extension commands', async () => {
+ const { root, backend } = setup();
+ const pair = { planner: { provider: 'test', modelId: 'fake-model' }, executor: { provider: 'test', modelId: 'fake-model' }, reworkLimit: 0 };
+ const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pair });
+ await backend.refreshCommands(run.key);
+ await backend.prompt(run.key, '/stuck', 'followUp');
+ await vi.waitFor(() => expect(backend.runs()[0].status).toBe('running'));
+ const internals = (backend as any).active.get(run.key);
+ await (backend as any).forceSettle(internals);
+ await vi.waitFor(() => expect(backend.runs()[0].status).toBe('idle'));
+ // 模拟批准计划→派发执行者的 RPC 窗口：status 仍 idle、dispatching=true、任务非终态。
+ internals.orchestrator.dispatching = true;
+ await expect(backend.prompt(run.key, '/goal 窗口插话', 'followUp')).rejects.toThrow('编排任务进行中');
+ internals.orchestrator.dispatching = false;
+});
+
+it('orchestrator active task rejects unknown slash commands fail-closed (stale command table)', async () => {
+ const { root, backend } = setup();
+ const pair = { planner: { provider: 'test', modelId: 'fake-model' }, executor: { provider: 'test', modelId: 'fake-model' }, reworkLimit: 0 };
+ const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pair });
+ // 故意不 refreshCommands：命令表只有 hello，/goal 未入表 → 分类 unknown。
+ await backend.prompt(run.key, '/stuck', 'followUp');
+ await vi.waitFor(() => expect(backend.runs()[0].status).toBe('running'));
+ // 修前：unknown 透传 → steer 插进执行者回合（fail-open）。修后：活跃期 unknown 也拒绝。
+ await expect(backend.prompt(run.key, '/goal 中途插话', 'steer')).rejects.toThrow('编排任务进行中');
+ await backend.stop(run.key);
 });
 
 it('plan mode accepts skill commands but still rejects extension and unknown slash commands', async () => {
