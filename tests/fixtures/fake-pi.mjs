@@ -38,7 +38,7 @@ function handle(r) {
  case 'get_commands': { // 第 2 次起返回更多命令：验证迟加载自愈（连接后复检 / refreshCommands）。
    commandFetches += 1;
    const list = commandFetches >= 2
-     ? [{name:'hello',source:'extension',path:'/tmp/test.mjs'},{name:'goal',source:'extension',path:'/tmp/goal.ts'},{name:'goal-resume',source:'extension',path:'/tmp/goal.ts'},{name:'skill:demo',source:'skill',path:'/tmp/demo'},{name:'desktop-retry-x',source:'extension',path:'/tmp/retry.mjs'}]
+     ? [{name:'hello',source:'extension',path:'/tmp/test.mjs'},{name:'goal',source:'extension',path:'/tmp/goal.ts'},{name:'goal-list',source:'extension',path:'/tmp/goal.ts'},{name:'goal-resume',source:'extension',path:'/tmp/goal.ts'},{name:'skill:demo',source:'skill',path:'/tmp/demo'},{name:'desktop-retry-x',source:'extension',path:'/tmp/retry.mjs'}]
      : [{name:'hello',source:'extension',path:'/tmp/test.mjs'}];
    return ok({commands:list});
  }
@@ -67,6 +67,11 @@ function handle(r) {
   promptLog.push({message:r.message, behavior:r.streamingBehavior, images:r.images ?? null});
   if(r.message === 'history-target-followup') fs.appendFileSync(file, JSON.stringify({type:'message',id:'sent-to-tip',message:{role:'user',content:r.message}})+'\n');
   if(r.message === '/failprompt') return send({type:'response',id:r.id,success:false,error:'injected prompt failure'});
+  // pi-goal-x 的 /goal 语义：扩展命令吞掉输入（disposition=handled）但经 sendUserMessage
+  // 异步起真回合（引导式起草）。用于验证编排 idle 下扩展命令放行、编排被动不认领任务。
+  if(r.message.startsWith('/goal ')) { ok({disposition:'handled'}); setTimeout(()=>{ send({type:'agent_start'}); send({type:'agent_end',willRetry:true}); setTimeout(()=>send({type:'agent_settled'}), 80); }, 30); return; }
+  // 纯 notify 类扩展命令：handled 且不产生任何回合（验证编排不 begin、无任务残留）。
+  if(r.message === '/goal-list') return ok({disposition:'handled'});
   // disposition='handled'：扩展命令吞掉全部文字，无 run 无事件（pi /plan toggle 真实语义）
   if(r.message.startsWith('/swallow')) return ok({disposition:'handled'});
   if(r.message === '/crash') return process.exit(7);

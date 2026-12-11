@@ -64,11 +64,17 @@ describe('classifySlashInput', () => {
 
 describe('visibleSlashCommands', () => {
   it('keeps every command outside orchestrator mode', () => {
-    expect(visibleSlashCommands(commands, false).map((c) => c.name)).toEqual(commands.map((c) => c.name));
+    expect(visibleSlashCommands(commands, false, false).map((c) => c.name)).toEqual(commands.map((c) => c.name));
   });
 
-  it('shows only text-expansion commands inside orchestrator mode', () => {
-    expect(visibleSlashCommands(commands, true).map((c) => c.name)).toEqual([
+  it('shows every command in orchestrator mode while idle (extension commands run passively)', () => {
+    // R-collab-08 修订：编排 idle 下扩展命令走「跳过 begin、编排被动」，/goal 可用。
+    expect(visibleSlashCommands(commands, true, false).map((c) => c.name)).toEqual(commands.map((c) => c.name));
+  });
+
+  it('filters text-expansion only while an orchestrator task is running', () => {
+    // 运行中扩展命令会被拒绝（会插入执行者回合），菜单不展示必然失败的选项。
+    expect(visibleSlashCommands(commands, true, true).map((c) => c.name)).toEqual([
       'skill:truck-image-recognition',
       'meeting-notes',
     ]);
