@@ -93,6 +93,7 @@ PI Desktop 通过 pi 的 RPC 模式驱动本地 pi。CLI 会话从磁盘发现�
 <table>
 <thead><tr><th>版本</th><th>发布内容</th></tr></thead>
 <tbody>
+<tr><td><strong>0.1.69</strong></td><td>编排会话重新可用 <code>/goal</code> 等扩展命令：会话空闲时命令自管回合流（目标起草、检查点），编排保持被动；任务尚未结束时仍会拒绝，避免插进执行者回合。修复长回答里的文件链接从中间断掉：同一条回复内相邻的文本块先合并再渲染，链接与其他行内 Markdown 完整显示，独立回复仍各自成段。</td></tr>
 <tr><td><strong>0.1.68</strong></td><td>内置 pi 升级到 1.9.1：系统提示词会随模型切换标注目标模型，修复长转录窗口缩放缓慢，MCP stdio 服务残留进程导致退出卡住的问题也已修复。pi 1.9.0 新增 Google AI Ultra 套餐登录、codemode api() 查找与模型排序标签。</td></tr>
 <tr><td><strong>0.1.67</strong></td><td>运行中的定时任务可以直接删除：先标记、立即停止后续触发、当前一轮正常跑完后自动移除。编排与计划会话现在支持技能与模板命令，编排会话的斜杠菜单只列出可用的命令。停止 Antigravity 子代理时，它会先得到一个短暂宽限期处理取消通知再被终止，能做完自己的收尾。</td></tr>
 <tr><td><strong>0.1.66</strong></td><td>「设置 → 子代理」可查询本机 Antigravity CLI 账号额度（按模型组查看剩余比例与重置时间）。修复自动更新被删不掉的 <code>.update-old</code> 残留中断的问题：残留清理改为 best-effort，更新始终能完成。</td></tr>
@@ -102,7 +103,6 @@ PI Desktop 通过 pi 的 RPC 模式驱动本地 pi。CLI 会话从磁盘发现�
 <tr><td><strong>0.1.62</strong></td><td>Orchestrator 返工耗尽后由规划者接管完成任务，不再停在阻塞。Orchestrator 项目可下拉选择；工作台浏览器填满高度；/goal 输入框可靠清空。</td></tr>
 <tr><td><strong>0.1.61</strong></td><td>可按项目配置 Orchestrator 规划者和执行者。切换配对会停止当前任务，并保留已排队的追问。</td></tr>
 <tr><td><strong>0.1.60</strong></td><td>已有会话可保留草稿和历史切换到 Orchestrator。在当前对话中查看目标列表，选择要聚焦的目标。</td></tr>
-<tr><td><strong>0.1.59</strong></td><td>在「设置 → 模型」配置规划者与执行者，然后在新会话中选择 Orchestrator。展开时间线即可查看每次角色交接。</td></tr>
 </tbody>
 </table>
 

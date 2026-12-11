@@ -93,6 +93,7 @@ PI Desktop drives your local pi through its RPC mode. CLI sessions are discovere
 <table>
 <thead><tr><th>Version</th><th>Highlights</th></tr></thead>
 <tbody>
+<tr><td><strong>0.1.69</strong></td><td>Orchestrator sessions can use extension slash commands such as <code>/goal</code> again: while the session is idle the command runs its own turn flow (goal drafting, checkpoints) and the orchestrator stays out of the way; while a task is unfinished these commands are still refused so they cannot interrupt the executor. Fixed file links breaking mid-sentence in long answers: adjacent text blocks of one reply are merged before rendering, so links and other inline Markdown render intact while separate replies stay separate.</td></tr>
 <tr><td><strong>0.1.68</strong></td><td>Bundled pi is upgraded to 1.9.1: the system prompt names the model it is sent to, slow resizes of long transcripts are fixed, and exiting no longer hangs when a stdio MCP server left a process holding its output open. Pi 1.9.0 adds Google AI Ultra plan sign-in, codemode api() lookup and ranked/labelled models.</td></tr>
 <tr><td><strong>0.1.67</strong></td><td>Deleting a running scheduled task now works: it is marked, stops triggering new runs, the current run finishes normally, and the task is removed automatically afterwards. Orchestrator and plan sessions now accept skill and template commands, and the slash menu in an orchestrator session lists only commands that work there. Stopping an Antigravity subagent now gives it a short grace period to handle the cancel notice before it is terminated, so it can clean up its own child work.</td></tr>
 <tr><td><strong>0.1.66</strong></td><td>Check your local Antigravity CLI account quota in Settings → Subagents (remaining percentage and reset time per model group). Fixed an app-update failure where an undeletable <code>.update-old</code> leftover aborted the update; leftover cleanup is now best-effort and the update always completes.</td></tr>
@@ -102,7 +103,6 @@ PI Desktop drives your local pi through its RPC mode. CLI sessions are discovere
 <tr><td><strong>0.1.62</strong></td><td>When Orchestrator rework runs out, the planner now takes over and finishes the task instead of blocking. Pick the Orchestrator project from a dropdown; the workbench browser fills its height; /goal drafts clear reliably.</td></tr>
 <tr><td><strong>0.1.61</strong></td><td>Set a separate Orchestrator planner and executor for each project. Changing the pair stops the running task and preserves queued follow-ups.</td></tr>
 <tr><td><strong>0.1.60</strong></td><td>Switch an existing conversation to Orchestrator with its draft and history intact. View open goals and select the focused goal in the conversation.</td></tr>
-<tr><td><strong>0.1.59</strong></td><td>Choose a planner and an executor in Settings → Models, then select Orchestrator in a new conversation. Expand the timeline to follow each handoff.</td></tr>
 </tbody>
 </table>
 
