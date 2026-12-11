@@ -681,6 +681,21 @@
 
 **回归触发**：改 `confirmSends` 认领匹配、`sentConversationMessages` 乐观/received 渲染分支、pi 侧 skill 展开落盘格式时必须同步本条；编排/计划模式的 `/skill` 放行见 R-collab-08（backend 守卫只分类不改变展开落盘格式，本条渲染路径不变但需随编排场景回归）。
 
+### R-render-12　同一条回复内相邻文本块合并渲染：流式分片不劈开行内 Markdown
+
+**需求**：pi/上游分片可能把一条助手回复落盘成**同一条消息内多个相邻的 `text` content 块**，切点是传输层分片边界、不是段落边界，可能正好落在行内 Markdown 中间——2026-12-11 用户实报：一条回复被切成 `[核对写入` | `顺序](…/IRPCAgencyAccountDayBusinessImpl.java:1279)`，逐块独立解析 Markdown 后一个文件链接只剩两个残片（尾部裸文本 `[核对写入` + 孤行「顺序 + 灰色路径」）。投影层（`historyToMessages` / `liveToMessages`）必须把**同一条助手消息内直接相邻的 text 块合并为一个 part** 后再交给渲染；中间隔着 thinking/toolCall/错误等非文本块的不跨过去合并；**跨消息绝不合并**（两条独立回复是两次独立的模型输出）。
+
+**验收**：
+- 真实转录形态（2026-12-11 会话重放）：被劈开的链接合并后完整渲染（链接文字「核对写入顺序」在同一元素内、目标定位到文件）；全文无 `[核对写入` 裸文本、无 `顺序](` 未解析 Markdown。
+- `historyToMessages`：同消息相邻 text 块 → 单 part；隔 thinking/toolCall → 不合并（`tests/text-parts.test.ts`）。
+- `liveToMessages`：流式累积的相邻 text 块同样合并（流式中与完成后一致）。
+- 跨消息守卫：同轮两条独立助手消息在完成态各自成段（不同 `.pi-md`），不粘连（浏览器 `tests/adjacent-text-blocks.browser.cjs` 真实 Chromium：PiEntry → historyToMessages → ChatView 全真实路径）。
+- 变异验证：去掉投影层合并 → 单测 2 红 + 真实转录 SSR 重放转回断裂态（textParts 2、残片复现）。
+
+**状态**：实现与浏览器验证通过，待审查 / 发版验收。
+
+**回归触发**：改 `adapter.ts` 投影（`historyToMessages`/`liveToMessages` 的 parts 构建）、`stream-delta.ts` 块拼装（text_start/text_end 语义）、`text-parts.ts` 合并规则时必须同步本条。已知边界：切分源头在 pi/上游 provider（本机经 claude-code-router 的 ccr-opus 实测出现），Desktop 做防御性合并；若上游修正分片，合并逻辑自然不再触发、不得删除守卫。移动端 viewer（`remote-server.ts` 自带 delta 拼装与 HTML 渲染）未做同样合并，如出现同类报告再扩展。
+
 ### R-session-07　手动压缩结束后会话必须回到空闲（不得假转圈 / 计时永续）
 
 **需求**：手动 `/compact` 是一次原子操作，`compaction_end` 到达即代表内核侧结束。无论压缩成功、失败还是 RPC 超时，会话都必须回到 `idle` 且写入 `timing.endedAt`（用户 2026-11-03 实报：518MB 会话压缩 143 秒后失败，UI 永久停在「已工作 9:55」+ 转圈，停止按钮也解不开）。
