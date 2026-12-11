@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [0.1.68] - 2026-12-11
+
+### English
+
+- Bundled pi is upgraded to 1.9.1 (from 1.8.0). The system prompt now names the model it is sent to, slow resizes of long transcripts are fixed, and pi no longer hangs on exit when a stdio MCP server left a process holding its output open. Pi 1.9.0 adds Google AI Ultra plan sign-in, codemode api() lookup and ranked/labelled models. The local pi compatibility window widens to [0.85.1, 1.10.0).
+
+### 中文
+
+- 内置 pi 从 1.8.0 升级到 1.9.1：系统提示词会随模型切换标注目标模型，修复长转录窗口缩放缓慢，MCP stdio 服务残留进程导致退出卡住的问题也已修复。pi 1.9.0 新增 Google AI Ultra 套餐登录、codemode api() 查找与模型排序标签。本机 pi 兼容区间放宽到 [0.85.1, 1.10.0)。
+
 ## [0.1.67] - 2026-12-10
 
 ### English
