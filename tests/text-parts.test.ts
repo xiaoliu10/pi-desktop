@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { coalesceTextParts } from '../src/renderer/replica/chat/text-parts';
+import { executionTurns } from '../src/renderer/replica/chat/execution';
 import { historyToMessages, liveToMessages } from '../src/renderer/pi/adapter';
 import type { MessagePart } from '../src/renderer/replica/contracts';
 
@@ -37,6 +38,22 @@ describe('coalesceTextParts', () => {
     const out = coalesceTextParts([text('t0', '第一段'), text('t1', '第二段')]);
     expect((out[0] as { text: string }).text).toBe('第一段第二段');
   });
+
+  it('merges three or more consecutive text blocks in order', () => {
+    const out = coalesceTextParts([text('t0', 'a'), text('t1', 'b'), text('t2', 'c'), text('t3', 'd')]);
+    expect(out).toEqual([text('t0', 'abcd')]);
+  });
+
+  it('handles empty/whitespace text blocks without dropping neighbors', () => {
+    // stream-delta 的 text_start 会先产出 text:'' 空块；空块与相邻文本拼接不改变字节。
+    expect(coalesceTextParts([text('t0', ''), text('t1', '正文')])).toEqual([text('t0', '正文')]);
+    expect(coalesceTextParts([text('t0', '甲'), text('t1', ''), text('t2', '乙')])).toEqual([text('t0', '甲乙')]);
+  });
+
+  it('is idempotent: re-running on its own output is identity', () => {
+    const once = coalesceTextParts([text('t0', 'a'), text('t1', 'b'), thinking('k0'), text('t2', 'c'), text('t3', 'd')]);
+    expect(coalesceTextParts(once)).toEqual(once);
+  });
 });
 
 // 投影层把同一条助手消息内相邻的 text 块合并后再交给渲染（2026-12-11 用户实报：
@@ -64,13 +81,18 @@ describe('projection-level adjacent text merge', () => {
       { type: 'thinking', thinking: '思考' },
       { type: 'text', text: '第二段' },
     ] } };
-    expect(textsOf(historyToMessages([entry])[0])).toHaveLength(2);
+    const parts2 = historyToMessages([entry])[0].parts;
+    expect(textsOf({ parts: parts2 })).toHaveLength(2);
+    // 中间的非文本 part 必须原样保住（防止「把 thinking 覆盖成 text」的错误变异蒙混过关）。
+    expect(parts2.map(p => p.kind)).toEqual(['text', 'thinking', 'text']);
     const entry2 = { id: 'adj-a2b', type: 'message', message: { role: 'assistant', content: [
       { type: 'text', text: '第一段' },
       { type: 'toolCall', id: 'c1', name: 'read', arguments: {} },
       { type: 'text', text: '第二段' },
     ] } };
-    expect(textsOf(historyToMessages([entry2])[0])).toHaveLength(2);
+    const parts2b = historyToMessages([entry2])[0].parts;
+    expect(textsOf({ parts: parts2b })).toHaveLength(2);
+    expect(parts2b.map(p => p.kind)).toEqual(['text', 'tool', 'text']);
   });
 
   it('never merges across two assistant messages (separate model outputs stay separate)', () => {
@@ -91,5 +113,21 @@ describe('projection-level adjacent text merge', () => {
     const texts = textsOf(msg);
     expect(texts).toHaveLength(1);
     expect(texts[0].text).toBe(`[核对写入顺序](${PATH}:1279)`);
+  });
+
+  // 渲染边界守卫（审查 P1）：跨消息不得粘连这条不变量必须在 npm test 里可检出。
+  // executionTurns 会把同轮多条助手消息的 parts 摊平后再分段；若有人把合并下移到
+  // 分段/turn 层（摊平之后），两条独立回复会被粘成一个 text part。仅断言
+  // historyToMessages 输出（每消息各 1 part）测不出这种放置回归——必须断言渲染边界。
+  it('render boundary: two independent assistant messages stay two text parts after executionTurns', () => {
+    const a = { id: 'adj-r1', type: 'message', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '第一条结论。' }] } };
+    const b = { id: 'adj-r2', type: 'message', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '第二条独立回复。' }] } };
+    const turns = executionTurns(historyToMessages([a, b]));
+    const assistant = turns.find(t => t.role === 'assistant')!;
+    const answerTexts = assistant.answer.filter((p): p is Extract<MessagePart, { kind: 'text' }> => p.kind === 'text');
+    expect(answerTexts).toHaveLength(2);
+    expect(answerTexts.map(p => p.text)).toEqual(['第一条结论。', '第二条独立回复。']);
+    // 任何把两消息粘成一坨的改法都会让这里出现拼接串。
+    expect(answerTexts.some(p => p.text.includes('第一条结论。第二条'))).toBe(false);
   });
 });

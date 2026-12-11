@@ -537,7 +537,14 @@
 - 只在用户点击时读取；代码块、URL、命令和普通标识符不误识别，不嵌套交互元素；按钮可键盘操作。
 - 缺失文件明确提示；晚到的旧请求不得覆盖新选择、跳到别的会话或重新打开用户已关闭的面板。
 
-**状态**：实现与浏览器验证通过，待审查 / 发版验收。
+**已知边界**（2026-12-11 独立审查补充）：
+- **无分隔符拼接只对「字节级切分」无损**。若上游出现「左块尾非换行/空格 + 右块头是块级 Markdown 标记（`##`/`- `/表格）」的非字节切分形态，拼接会把标题/列表首项/表格粘进上一行而退化（实测 SSR 可复现）；`plan-document.ts` 原用 `.join('\n\n')` 的块级安全网在合并后亦失效。真实数据否证其可达性：57 个桌面转录、2400 条多 text 块助手消息、139 对相邻块中该危险形态 **0 例**（切点全落在行内），且 `adapter.ts` 的 `clean` 只剥 ANSI 不 trim，故拼接是原始字节流无损还原。若将来出现该形态，需改为「按切点是否行内决定拼接/补换行」，不在本条范围。
+- **折叠判定行为变更**：合并后一个 text run 只剩一个 part，会同时成为 `execution.ts` 的 `lastTextIndex`，使「最后一个 text 恒为结论」的豁免生效——对「末尾以工具调用收束」的轮次，原本折进过程组的大段叙述可能翻到可见结论区。用户实报形态（残片不再孤悬）正是想要的；属行为变更非 bug，发版验收时扫一眼老会话尾部。
+- **流式占位间隙窄抖动**：`stream-delta` 对零事件的 index 留纯 `{}` 占位块，投影时不产出 part，合并会跨过去把两段粘一起；落盘成真 toolCall 后又拆开。真实流式序列（toolcall_start 占位）不复现，仅「某 index 整条流零事件」的窄路径。
+- **跨消息切分不在覆盖内**：若上游把一半链接放进前一条 assistant 消息、另一半放进后一条，本修复按设计不救（跨消息绝不合并）。当前 3/3 实报均为同消息内；CHANGELOG/本条不声称「所有断链」都治。
+- **测试覆盖口径**：本仓库 95 个 `.browser.cjs` 均不在 vitest include、`release.yml` 无测试步骤，浏览器用例是手工关卡而非 CI 兜底；跨消息守卫已另补 npm test 内的 render boundary 单测（见验收）。
+
+**状态**：实现与浏览器验证通过，独立审查无 P0（P1 守卫可检出性已补单测、P2 已知边界已记录），待审查 / 发版验收。
 
 **回归触发**：改 `ChatMarkdown`、`file-references.ts`、`PiReplicaApp.tsx` 文件预览入口。测试：`tests/chat-file-references.test.ts`、`tests/chat-file-preview.browser.cjs`、既有 `pi-file-preview/pi-tool-file-preview` 回归。
 
@@ -689,8 +696,8 @@
 - 真实转录形态（2026-12-11 会话重放）：被劈开的链接合并后完整渲染（链接文字「核对写入顺序」在同一元素内、目标定位到文件）；全文无 `[核对写入` 裸文本、无 `顺序](` 未解析 Markdown。
 - `historyToMessages`：同消息相邻 text 块 → 单 part；隔 thinking/toolCall → 不合并（`tests/text-parts.test.ts`）。
 - `liveToMessages`：流式累积的相邻 text 块同样合并（流式中与完成后一致）。
-- 跨消息守卫：同轮两条独立助手消息在完成态各自成段（不同 `.pi-md`），不粘连（浏览器 `tests/adjacent-text-blocks.browser.cjs` 真实 Chromium：PiEntry → historyToMessages → ChatView 全真实路径）。
-- 变异验证：去掉投影层合并 → 单测 2 红 + 真实转录 SSR 重放转回断裂态（textParts 2、残片复现）。
+- 跨消息守卫：同轮两条独立助手消息在完成态各自成段（不同 `.pi-md`），不粘连。**该不变量在 `npm test` 可检出**：`tests/text-parts.test.ts` 的 render boundary 用例对 `executionTurns(historyToMessages([a,b]))` 断言 assistant turn 的 `answer` 仍是 2 个独立 text part（把合并下移到分段/turn 层的变异会使其变 1 → 红）；浏览器 `tests/adjacent-text-blocks.browser.cjs`（真实 Chromium：PiEntry → historyToMessages → ChatView）做端到端复核。
+- 变异验证：去掉投影层合并 → 单测 2 红 + 真实转录 SSR 重放转回断裂态（textParts 2、残片复现）；把合并下移到 segment 层 → render boundary 单测红（审查 P1 已补，此前仅手工 browser 关卡能拦）。
 
 **状态**：实现与浏览器验证通过，待审查 / 发版验收。
 
