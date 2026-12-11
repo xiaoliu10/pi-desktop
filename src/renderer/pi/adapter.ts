@@ -1,6 +1,7 @@
 import { contextPrompt, isGoalSelectionCommand, isTurnStartingGoalCommand, parseContextPrompt, type ContextItem, type ThinkingLevel } from '../../shared/composer';
 import { isOrchestratorPair } from '../../shared/orchestrator';
 import { ORCHESTRATOR_CONTINUE_CUSTOM_TYPE, readOrchestratorContinuation } from '../replica/chat/orchestrator-continuation';
+import { coalesceTextParts } from '../replica/chat/text-parts';
 import { closeTransientPopovers } from '../replica/popovers';
 import { workflowDetails } from '../../shared/subagent-workflow';
 import { projectSubagents, runningSubagents } from './subagents';
@@ -252,7 +253,7 @@ export function historyToMessages(branch: PiEntry[], compactionAfter?: Compactio
           const error = modelErrorPart(m, `${id}-err`, timestamp);
           if (error) parts.push(error);
           if (!parts.length && modelOutcome(m) !== 'success') return undefined;
-          return { id, timestamp, role: 'assistant' as const, modelOutcome: modelOutcome(m), parts, model: (m as { model?: unknown }).model ? clean((m as { model?: { id?: unknown } }).model?.id) : undefined };
+          return { id, timestamp, role: 'assistant' as const, modelOutcome: modelOutcome(m), parts: coalesceTextParts(parts), model: (m as { model?: unknown }).model ? clean((m as { model?: { id?: unknown } }).model?.id) : undefined };
         });
         return;
       }
@@ -387,7 +388,7 @@ export function liveToMessages(
     }
     const error = modelErrorPart(m, `${id}-err`, messageTime(m.timestamp));
     if (error) parts.push(error);
-    if (parts.length || modelOutcome(m) === 'success') out.push({ id: `live-${id}`, role: 'assistant', modelOutcome: modelOutcome(m), timestamp: messageTime(m.timestamp), parts });
+    if (parts.length || modelOutcome(m) === 'success') out.push({ id: `live-${id}`, role: 'assistant', modelOutcome: modelOutcome(m), timestamp: messageTime(m.timestamp), parts: coalesceTextParts(parts) });
   }
   if (tools?.length) {
     out.push({

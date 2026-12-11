@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- Long answers no longer lose their file links mid-sentence. Some upstream providers deliver one reply as several adjacent text blocks, and when the split landed inside a Markdown link the chat showed a dangling fragment like "write order (…/File.java:1279)" instead of the link. Adjacent text blocks of the same reply are now merged before rendering, so the whole link — and any other inline Markdown spanning a split — renders intact. Separate replies stay separate.
+
+### 中文
+
+- 长回答里的文件链接不再从中间断掉。部分上游分片会把一条回复拆成多个相邻文本块，切点落在 Markdown 链接中间时，聊天区只剩「顺序 (…/File.java:1279)」这样的孤行残片。现在同一条回复内相邻的文本块会先合并再渲染，完整链接及任何跨分片的行内 Markdown 都能正常显示；两条独立回复仍然各自成段。
+
 ## [0.1.68] - 2026-12-11
 
 ### English
