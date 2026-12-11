@@ -1127,12 +1127,14 @@ export class PiBackend {
       }
     }
     if (!['idle', 'running'].includes(run.view.status) || run.stopUnconfirmed || run.retryUncertain) throw new Error('当前会话暂不能发送；请先停止确认执行状态');
-    // 斜杠分类一次，供三处使用：计划模式拒绝、编排运行中拒绝、编排 idle 跳过 begin。
+    // 斜杠分类一次，供三处使用：计划模式拒绝、编排任务活跃时拒绝、编排 idle 跳过 begin。
     const slashDecision = classifySlashInput(text, run.view.commands);
     this.assertPlanSlashAllowed(slashDecision, run.input.permission === 'plan');
-    // 编排任务运行中拒绝扩展命令：handler 会以 steer 插入执行者回合，破坏任务流；
-    // 空闲时则放行（见下方 begin 跳过：编排对该命令驱动的回合保持被动）。
-    if (run.orchestrator && slashDecision.kind === 'extension-command' && run.view.status !== 'idle') {
+    // 编排任务「活跃」时拒绝扩展命令与未入表命令：handler 会以 steer 插入执行者回合，
+    // 或（未入表但实为扩展命令时）让命令回合被状态机误认领。活跃 ≠ 仅 status running：
+    // forceSettle 自愈会留下「idle + 非终态任务」，批准→派发的 RPC 窗口也是 idle+dispatching。
+    // 空闲且无活跃任务时才放行扩展命令（见下方 begin 跳过：编排对该回合保持被动）。
+    if (this.orchestratorBlocksSlash(run, slashDecision)) {
       throw new Error(`编排任务进行中：/${slashDecision.commandName} 会插入执行者的回合；请等任务结束后再发送，或先停止任务。`);
     }
     if (images !== undefined && !Array.isArray(images)) throw new Error('图片格式无效');
@@ -1250,6 +1252,20 @@ export class PiBackend {
    * 分支仍留在文件里，TUI /tree 可回访）。截断成功后渲染层重发编辑文本，等价
    * ZCode 的「重置对话并发送」。运行中/有待审批时拒绝，与 refresh 同一口径。
    */
+  /** 编排会话是否应拒绝该斜杠输入（R-collab-08）：仅当任务「活跃」且输入是扩展命令或
+   *  未入表命令时拒绝。活跃 = status 非 idle，或正在派发（dispatching），或 taskId 对应
+   *  任务仍非终态（forceSettle 自愈/历史遗留会留下 idle+非终态）。未入表命令在活跃期
+   *  fail-closed：命令表可能陈旧，真扩展命令会被误分为 unknown 而透传插入执行者回合。
+   *  空闲且无活跃任务时不拒：扩展命令走 begin-跳过被动路径，unknown 按普通文本 begin。 */
+  private orchestratorBlocksSlash(run: Running, decision: SlashInputDecision): boolean {
+    const o = run.orchestrator;
+    if (!o || (decision.kind !== 'extension-command' && decision.kind !== 'unknown-command')) return false;
+    if (run.view.status !== 'idle' || o.dispatching) return true;
+    if (!o.taskId) return false;
+    const phase = o.machine.task(o.taskId)?.phase ?? '';
+    return !['done', 'blocked', 'cancelled'].includes(phase);
+  }
+
   /** 计划模式的斜杠命令守卫（R-collab-08）：技能与 prompt 模板是纯文本展开，放行；
    *  扩展命令自管回合（disposition=handled），与计划模式只读研究的契约冲突，拒绝。
    *  编排模式不在此拒绝——扩展命令改走「跳过 begin、编排被动」（见 prompt()），
@@ -1265,6 +1281,11 @@ export class PiBackend {
     if (!text.trim() || text.length > 200_000) throw new Error('输入为空或超过 200000 字符');
     if (!['idle', 'running'].includes(run.view.status) || run.stopUnconfirmed || run.retryUncertain) throw new Error('当前会话暂不能发送；请先停止确认执行状态');
     if (run.input.permission === 'plan') this.assertPlanSlashAllowed(classifySlashInput(text, run.view.commands), true);
+    // 与 prompt() 同口径：编排任务活跃时拒绝扩展/未入表命令，避免 fork 截断后才被拒的半提交态。
+    const decision = classifySlashInput(text, run.view.commands);
+    if (this.orchestratorBlocksSlash(run, decision)) {
+      throw new Error(`编排任务进行中：/${decision.commandName} 会插入执行者的回合；请等任务结束后再发送，或先停止任务。`);
+    }
   }
 
   /** 编辑重发：fork 截断到该条目后重发新文本。发送侧可判定的校验先做

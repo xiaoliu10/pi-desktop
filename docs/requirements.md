@@ -629,27 +629,32 @@
 
 **回归触发**：改 ChatView 编排展示或 AccessModeMenu 取值时，运行 `tests/orchestrator-transparency.browser.cjs`、`tests/access-mode-display.test.ts`、`tests/orchestrator-continuation.test.ts`。
 
-### R-collab-08　受限模式对斜杠命令分类：计划模式拒绝；编排空闲放行（编排被动）、运行中拒绝
+### R-collab-08　受限模式对斜杠命令分类：计划模式拒绝；编排无活跃任务时放行（编排被动）、任务活跃时拒绝
 
 **需求**：计划模式与编排模式对 `/` 开头的输入按 pi 内核语义分类（数据驱动，用 `get_commands` 的 `source`，不维护硬编码白名单）：
-- **技能（`/skill:<name>`）与 prompt 模板**：内核在回合开始前做纯文本展开，展开后就是普通文本、走正常回合，对编排状态机完全透明 → 两种受限模式都**放行**（用户 2026-12-08 实报：编排会话发 `/skill` 被一刀切拒绝）。
+- **技能（`/skill:<name>`）与 prompt 模板**：内核在回合开始前做纯文本展开，展开后就是普通文本、走正常回合，对编排状态机完全透明 → 两种受限模式都**放行**。
 - **扩展命令（source=extension，如 pi-goal-x 的 `/goal`）**：handler 立即执行并自行管理回合（`sendUserMessage` 起引导式起草回合，内核回 `disposition:'handled'`）。
-  - 编排**空闲**时：**放行且编排被动**——backend 对该输入跳过 `machine.begin()`/`applyRole`，命令自管的回合作为普通回合运行、编排时间线不认领（无 taskId → `advanceOrchestrator` 直接 return），随后的普通输入照常开启任务。旧设计（#236，begin 先于 disposition）会让不产生回合的命令把任务挂在 planning 永久等待——**跳过 begin 后挂死条件不存在**。用户 2026-12-11 实报「goal 命令怎么没有了」：根因正是菜单过滤 + 后端拒绝让编排会话完全无法使用 /goal。
-  - 编排任务**运行中**：**拒绝**（文案点名命令与「插入执行者回合」原因）——handler 会以 steer 插进执行者回合，破坏任务流。
-  - 计划模式：维持**拒绝**（只读研究契约不变，含未知命令 fail-closed——`get_commands` 迟加载，不得借道绕过）。
-- **未知命令**（命令表未命中）：编排下原文透传内核按普通文本处理（等同普通输入，正常 begin）；计划模式仍拒绝。
-- 渲染层：编排会话空闲时菜单展示全部命令；任务运行中过滤扩展命令（不给必然失败的选项）；普通会话不过滤。
+  - 编排**无活跃任务**时：**放行且编排被动**——backend 对该输入跳过 `machine.begin()`/`applyRole`，命令自管的回合作为普通回合运行、编排不认领，随后的普通输入照常开启任务。旧设计（#236，begin 先于 disposition）会让不产生回合的命令把任务挂在 planning 永久等待——跳过 begin 后挂死条件不存在。用户 2026-12-11 实报「goal 命令怎么没有了」：根因正是菜单过滤 + 后端拒绝让编排会话完全无法使用 /goal。
+  - 编排任务**活跃**时：**拒绝**（文案点名命令与「插入执行者回合」原因，提示先停止任务）。**「活跃」≠ 仅 status running**：`forceSettle` 自愈会留下「idle + 非终态任务 + taskId 残留」，批准计划→派发执行者的 RPC 窗口也是「idle + dispatching」。判据 = `status!=='idle' || dispatching || (taskId 且任务非终态)`（`orchestratorBlocksSlash`）。若仅按 status 判，残留非终态任务会把命令回合的 `agent_settled` 当作该任务结算 → 凭空派发执行者/复核 handoff（审查 P0，已用 forceSettle 探针复现并补回归用例）。
+  - 计划模式：维持**拒绝**（只读研究契约不变，含未知命令 fail-closed）。
+- **未知命令**（命令表未命中）：编排**无活跃任务**时原文透传内核按普通文本处理（等同普通输入，正常 begin）；编排**任务活跃**时与扩展命令一样 **fail-closed 拒绝**——命令表可能陈旧（首拉成功但名单不同 / >8s 迟注册，现有只增不减的复检覆盖不到），真扩展命令会被误分为 unknown 而透传插进执行者回合。计划模式仍一律拒绝。
+- 渲染层：编排会话无活跃任务时菜单展示全部命令；任务活跃（运行中）时过滤扩展命令；普通会话不过滤。
+
+**已知边界**：命令表陈旧且会话**无活跃任务**时，未入表的真扩展命令仍会被分为 unknown → begin 认领其回合（低概率：connect 拉取 + 8s 复检 + onSlashCommandsEmpty 自愈覆盖绝大多数）。活跃期已 fail-closed 兜住最危险的插入执行者回合路径；idle 陈旧表边界留待命令表新鲜度自愈增强（不在本条范围）。
 
 **验收**：
-- 编排空闲发 `/goal …`：原文透传、`orchestrator.taskId` 不产生、异步起的回合作为普通回合跑完、会话回 idle 后普通输入照常 begin（`tests/pi-backend.test.ts` goal drafting flow）。
-- 编排空闲发无回合扩展命令（`/goal-list` 形态）：放行、无任务残留、会话仍 idle（no-turn flow）。
-- 编排运行中发扩展命令：拒绝（文案含「编排任务进行中」），不排队不透传；停止后编排功能不受损。
-- 计划模式：技能放行，扩展/未知命令仍报「计划模式不运行斜杠命令」（存量用例不变）。
-- 渲染层：编排空闲菜单含 `/goal`；运行中只剩 skill/prompt；普通会话不变（`tests/orchestrator-slash.browser.cjs` 真实 Chromium）。变异验证：还原 begin-skip 或移除运行中拒绝，对应用例必红。
+- 编排无活跃任务发 `/goal …`：原文透传、不新建 taskId、异步起的回合作为普通回合跑完、会话回 idle 后普通输入照常 begin（goal drafting flow）。
+- 编排无活跃任务发无回合扩展命令（`/goal-list`）：放行、无任务残留、会话仍 idle（no-turn flow）。
+- 编排运行中发扩展命令：拒绝（「编排任务进行中」），不排队不透传；停止后编排不受损。
+- **编排 idle + 非终态残留任务（forceSettle 形状）发扩展命令：拒绝，prompt_log 不新增任何 handoff；停止取消旧任务后扩展命令恢复被动可用**（leftover non-terminal 回归用例）。
+- **派发窗口（idle + dispatching + 非终态）发扩展命令：拒绝**（dispatching window 用例）。
+- **陈旧命令表 + 活跃任务发未入表命令：fail-closed 拒绝**（stale command table 用例）。
+- 计划模式：技能放行，扩展/未知命令仍报「计划模式不运行斜杠命令」。
+- 渲染层：编排空闲菜单含 `/goal`；运行中只剩 skill/prompt；普通会话不变（`tests/orchestrator-slash.browser.cjs`）。变异验证：还原 begin-skip、把活跃判据退化为仅 status、或移除 unknown fail-closed，对应用例必红。
 
-**状态**：实现与测试通过（2277/0），待审查 / 发版验收。取代 #236（0.1.67）的「编排一律拒绝扩展命令」语义。
+**状态**：实现与测试通过，待审查 / 发版验收。取代 #236（0.1.67）的「编排一律拒绝扩展命令」语义；2026-12-11 独立审查后把拒绝判据从「运行中」升级为「任务活跃」并补 unknown 活跃期 fail-closed。
 
-**回归触发**：改 `src/shared/slash-input.ts` 分类/过滤、`backend.ts` 的 `assertPlanSlashAllowed` 与 prompt() 的 begin-skip/运行中拒绝、`PiReplicaApp.tsx` slashCommands memo、fake-pi 命令表与 /goal、/goal-list fixture 时必须同步本条。
+**回归触发**：改 `src/shared/slash-input.ts` 分类/过滤、`backend.ts` 的 `orchestratorBlocksSlash`/`assertPlanSlashAllowed`/prompt() begin-skip/assertResendable 同口径、`PiReplicaApp.tsx` slashCommands memo、fake-pi 命令表与 /goal、/goal-list fixture 时必须同步本条。
 
 ### R-collab-06　编排相位不改写用户的访问模式
 
