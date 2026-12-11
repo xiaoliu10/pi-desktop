@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- Orchestrator sessions can use extension slash commands again, most importantly `/goal` (pi-goal-x): while the session is idle such a command runs its own turn flow (goal drafting, checkpoints) and the orchestrator stays out of its way instead of rejecting it, so the command is also visible in the slash menu again. While an orchestrator task is running these commands are still refused - they would interrupt the executor's turn - and stay hidden from the menu then. Plan mode keeps rejecting slash commands as before.
+
+### 中文
+
+- 编排会话重新支持扩展命令，最典型的是 `/goal`（pi-goal-x）：会话空闲时命令自管回合流（目标起草、检查点），编排状态机保持被动而非拒绝，斜杠菜单也因此重新显示这些命令。编排任务运行中仍然拒绝扩展命令（会插入执行者的回合），菜单此时也隐藏它们。计划模式对斜杠命令的拒绝行为不变。
+
 ## [0.1.68] - 2026-12-11
 
 ### English
