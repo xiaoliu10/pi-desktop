@@ -61,7 +61,8 @@ it('accepts pi 0.99.x–1.8.x (native MCP era) and keeps 1.9.0 as the exclusive 
   expect(piVersionSupported('1.4.1')).toBe(true);
   // 2026-11-05 内置 pi 升到 1.5.0，兼容上限放宽到 1.6.0；2026-11-22 内置 pi 升到 1.6.0，
   // 上限同步放宽到 1.7.0；2026-11-28 内置 pi 升到 1.7.0，上限同步放宽到 1.8.0；2026-12-04 内置 pi
-  // 升到 1.8.0，上限同步放宽到 1.9.0；2026-12-11 内置 pi 升到 1.9.1，上限同步放宽到 1.10.0（见 PI_MAX_TESTED）。
+  // 升到 1.8.0，上限同步放宽到 1.9.0；2026-12-11 内置 pi 升到 1.9.1，上限同步放宽到 1.10.0；
+  // 2026-12-12 内置 pi 升到 1.10.0，上限同步放宽到 1.11.0（见 PI_MAX_TESTED）。
   expect(piVersionSupported('1.5.0')).toBe(true);
   expect(piVersionSupported('1.5.9')).toBe(true);
   expect(piVersionSupported('1.6.0')).toBe(true);
@@ -72,7 +73,8 @@ it('accepts pi 0.99.x–1.8.x (native MCP era) and keeps 1.9.0 as the exclusive 
   expect(piVersionSupported('1.8.9')).toBe(true);
   expect(piVersionSupported('1.9.0')).toBe(true);
   expect(piVersionSupported('1.9.1')).toBe(true);
-  expect(piVersionSupported('1.10.0')).toBe(false);
+  expect(piVersionSupported('1.10.0')).toBe(true);
+  expect(piVersionSupported('1.11.0')).toBe(false);
   // Pin the exclusive-bound invariant itself, not just the literal: the bound must reject
   // its own value and accept the patch level just below it.
   expect(piVersionSupported(PI_MAX_TESTED)).toBe(false);

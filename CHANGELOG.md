@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [0.1.70] - 2026-12-12
+
+### English
+
+- Bundled pi is upgraded to 1.10.0 (from 1.9.1). Long transcripts render much faster (a 50,000-line frame takes about 8 ms instead of 57 ms), GPT-6.3 Astra is available on the OpenAI providers, and llama.cpp models offer the thinking levels their chat template reports. Fixes: extensions no longer see the previous model's name in the system prompt after a model switch, the same AGENTS.md is no longer injected twice through symlinks or Windows path casing, and cache-miss notices no longer blame a model switch when the provider serves a differently-spelled model ID. The local pi compatibility window widens to [0.85.1, 1.11.0).
+
+### 中文
+
+- 内置 pi 从 1.9.1 升级到 1.10.0：长转录渲染大幅提速（5 万行一帧约 8ms，原先 57ms），OpenAI 系新增 GPT-6.3 Astra，llama.cpp 模型按 chat template 提供思考级别。修复：模型切换后扩展看到的系统提示词不再残留旧模型名；同一份 AGENTS.md 经 symlink 或 Windows 路径大小写不再重复注入；供应商返回的模型 ID 拼写与配置不一致时，缓存未命中不再误报为模型切换所致。本机 pi 兼容区间放宽到 [0.85.1, 1.11.0)。
+
 ## [0.1.69] - 2026-12-11
 
 ### English
