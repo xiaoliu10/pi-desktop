@@ -4,8 +4,13 @@
 // 走全真实路径：PiReplicaApp 挂载 → 首页 HomeView 从 DEFAULT_AGENT_PRESETS 取 presets → 渲染 .pi-home__presets。
 // Vite at :5175 (bind 127.0.0.1, --strictPort): npx vite --host 127.0.0.1 --port 5175 --strictPort
 // playwright-cli -s=idlepreset open about:blank; run-code --filename tests/home-presets.browser.cjs
-// 破坏-恢复：把 idle-task 条目加回 DEFAULT_AGENT_PRESETS，本测试必挂（「闲时任务」重新出现）。
+// 破坏-恢复：① 把 idle-task 条目加回 DEFAULT_AGENT_PRESETS，本测试必挂（「闲时任务」重新出现）；
+// ② 把 page.on('pageerror') 挪回 page.evaluate 之后，挂载期抛错将漏捕（探针验证过）。
 async (page) => {
+  // 错误监听必须先于 goto / 挂载注册：注册在挂载之后会漏捕挂载期抛错，
+  // 让「控制台无错误」变成假覆盖（pi-waker PR #10 独立审查发现的同类问题）。
+  const errors = [];
+  page.on('pageerror', e => errors.push('pageerror: ' + String(e).split('\n')[0]));
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.route('http://127.0.0.1:5175/home-presets', route => route.fulfill({ contentType: 'text/html', body: '<div id="root" class="pireplica"></div><script type="module">import R from "/@react-refresh";R.injectIntoGlobalHook(window);window.$RefreshReg$=()=>{};window.$RefreshSig$=()=>t=>t;window.__vite_plugin_react_preamble_installed__=true;</script>' }));
   await page.goto('http://127.0.0.1:5175/home-presets');
@@ -35,7 +40,6 @@ async (page) => {
     window.__storeRef = { usePiStore };
     createRoot(document.getElementById('root')).render(React.createElement(App));
   });
-  const errors = []; page.on('pageerror', e => errors.push(String(e)));
   // 首页 greeting/预设行在 init 异步回写稳定后出现
   await page.locator('.pi-home__presets').waitFor({ timeout: 20000 });
   const labels = await page.evaluate(() => [...document.querySelectorAll('.pi-home__presets .pi-home__preset')].map(b => (b.getAttribute('title') || b.textContent || '').trim()));
