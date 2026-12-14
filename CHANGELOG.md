@@ -3,15 +3,17 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
-## [Unreleased]
+## [0.1.71] - 2026-12-14
 
 ### English
 
 - The "Idle task" shortcut on the new-session home page is removed. It only prefilled a "take your time" prompt without actually queuing or deferring anything, which was misleading; use Automations for scheduled or deferred runs. The other three shortcuts (weekly report, fix errors, make a PPT) are unchanged.
+- Added a design research note comparing Orca's multi-agent orchestration, bot memory and Antigravity quota handling with PI Desktop, with improvement proposals for the agy quota display and delegation routing (documentation only, no code changes).
 
 ### 中文
 
 - 去掉新建任务首页的「闲时任务」快捷入口：它只会预填一句「不着急慢慢做」的提示词，并不会真正排队或延后执行，容易让人误解；需要定时/延后执行请用「自动化」。其余三个入口（周报总结、报错修复、PPT 制作）不变。
+- 新增调研设计文档：对照 Orca 多代理编排、Bot 记忆与 Antigravity 额度机制与 PI Desktop 的差异，给出 agy 额度展示与委派路由的改造方案（仅文档，无代码改动）。
 
 ## [0.1.70] - 2026-12-12
 

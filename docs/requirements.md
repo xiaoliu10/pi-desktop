@@ -719,7 +719,7 @@
 **验收**：
 - `DEFAULT_AGENT_PRESETS` 恰为 `weekly-report / fix-error / ppt` 三项，不含 `idle-task`（`tests/agent-presets.test.ts`）。
 - 首页 pill 行真实 Chromium 下恰好 3 个、无「闲时任务」、点击保留入口仍能预填草稿（`tests/home-presets.browser.cjs`，全真实 PiReplicaApp → HomeView 路径）。变异验证：把 idle-task 条目加回，两处用例必红。
-- 用户偏好里若曾自定义 `agentPresets`（持久化覆盖）不受影响——本条只约束**缺省**入口表。
+- `agentPresets` 无用户自定义生效通道（2026-12-14 程序化核查更正）：main 侧 `preferences()` 读回白名单与 `saveDesktopSettings` 调用点均不透传该键，手工改偏好文件同样不生效——删除缺省项即最终生效，无需迁移逻辑。
 
 **状态**：实现与测试通过，待发版验收。
 
