@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- The "Idle task" shortcut on the new-session home page is removed. It only prefilled a "take your time" prompt without actually queuing or deferring anything, which was misleading; use Automations for scheduled or deferred runs. The other three shortcuts (weekly report, fix errors, make a PPT) are unchanged.
+
+### 中文
+
+- 去掉新建任务首页的「闲时任务」快捷入口：它只会预填一句「不着急慢慢做」的提示词，并不会真正排队或延后执行，容易让人误解；需要定时/延后执行请用「自动化」。其余三个入口（周报总结、报错修复、PPT 制作）不变。
+
 ## [0.1.70] - 2026-12-12
 
 ### English

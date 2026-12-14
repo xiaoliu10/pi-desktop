@@ -712,6 +712,19 @@
 
 **回归触发**：改 `adapter.ts` 投影（`historyToMessages`/`liveToMessages` 的 parts 构建）、`stream-delta.ts` 块拼装（text_start/text_end 语义）、`text-parts.ts` 合并规则时必须同步本条。已知边界：切分源头在 pi/上游 provider（本机经 claude-code-router 的 ccr-opus 实测出现），Desktop 做防御性合并；若上游修正分片，合并逻辑自然不再触发、不得删除守卫。移动端 viewer（`remote-server.ts` 自带 delta 拼装与 HTML 渲染）未做同样合并，如出现同类报告再扩展。
 
+### R-ui-06　首页固定 agent 快捷入口不提供「闲时任务」（名不副实的入口不得出现）
+
+**需求**：新建任务页底部只保留**点击即预填、语义明确**的固定入口：周报总结、报错修复、PPT 制作。2026-12-12 用户要求去掉「闲时任务」——它只是预填一句「低优先级任务，不着急，按下面的描述慢慢做」的提示词，**并不排队、不延后、不改优先级**，容易让人误以为 Desktop 有闲时调度能力；真正的定时/延后执行是「自动化」（`desktop_schedule`，R-automation-*）。原则：快捷入口的文案必须如实描述点击后发生的事。
+
+**验收**：
+- `DEFAULT_AGENT_PRESETS` 恰为 `weekly-report / fix-error / ppt` 三项，不含 `idle-task`（`tests/agent-presets.test.ts`）。
+- 首页 pill 行真实 Chromium 下恰好 3 个、无「闲时任务」、点击保留入口仍能预填草稿（`tests/home-presets.browser.cjs`，全真实 PiReplicaApp → HomeView 路径）。变异验证：把 idle-task 条目加回，两处用例必红。
+- 用户偏好里若曾自定义 `agentPresets`（持久化覆盖）不受影响——本条只约束**缺省**入口表。
+
+**状态**：实现与测试通过，待发版验收。
+
+**回归触发**：改 `src/shared/settings.ts` 的 `DEFAULT_AGENT_PRESETS`、`PiReplicaApp.tsx` 首页 presets 取值、`ChatView` 的 `.pi-home__presets` 渲染时必须同步本条。
+
 ### R-session-07　手动压缩结束后会话必须回到空闲（不得假转圈 / 计时永续）
 
 **需求**：手动 `/compact` 是一次原子操作，`compaction_end` 到达即代表内核侧结束。无论压缩成功、失败还是 RPC 超时，会话都必须回到 `idle` 且写入 `timing.endedAt`（用户 2026-11-03 实报：518MB 会话压缩 143 秒后失败，UI 永久停在「已工作 9:55」+ 转圈，停止按钮也解不开）。

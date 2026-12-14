@@ -4,13 +4,14 @@ import type { OrchestratorPair } from './orchestrator';
 import type { ThinkingLevel } from './composer';
 export type ResourceKind = 'instructions' | 'skills' | 'prompts' | 'extensions' | 'subagents';
 export type ShortcutAction = 'search' | 'newSession' | 'settings' | 'workbench' | 'sidebar' | 'stop';
-/** 新建任务页底部的固定 agent 快捷入口：点击预填提示词，可直接绑定一个 pi skill。 */
+/** 新建任务页底部的固定 agent 快捷入口：点击预填提示词，可直接绑定一个 pi skill。
+ *  2026-12-12 去掉「闲时任务」：它只是预填一句“慢慢做”的提示词，并不排队/延后执行，容易让人
+ *  误以为有调度能力；真正的定时/延后执行走「自动化」（desktop_schedule）。 */
 export interface AgentPreset { id: string; label: string; icon: string; /** 绑定的技能名（对应 ~/.pi/agent/skills 下的技能）。 */ skill?: string; prompt: string }
 export const DEFAULT_AGENT_PRESETS: AgentPreset[] = [
   { id: 'weekly-report', label: '周报总结', icon: 'file', prompt: '总结本周工作，生成一份周报：浏览本周的会话记录和 git 提交，按项目归纳进展、遇到的问题和下周计划，输出 Markdown 周报。' },
   { id: 'fix-error', label: '报错修复', icon: 'warning', prompt: '排查并修复当前项目的报错：先复现并定位根因，给出最小修复，补上回归测试后运行验证。' },
   { id: 'ppt', label: 'PPT 制作', icon: 'panel', prompt: '帮我制作一份 PPT：主题和内容由我补充，先给出结构大纲，确认后再产出，风格默认科技感、深色背景。' },
-  { id: 'idle-task', label: '闲时任务', icon: 'calendar-clock', prompt: '低优先级任务，不着急，按下面的描述慢慢做：' },
 ];
 export interface DesktopPreferences {
   behavior: 'steer' | 'followUp';

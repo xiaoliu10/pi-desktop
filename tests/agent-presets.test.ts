@@ -5,9 +5,12 @@ import { DEFAULT_AGENT_PRESETS } from '../src/shared/settings';
 import { HomeView } from '../src/renderer/replica/chat/ChatView';
 
 describe('agentPresets', () => {
-  it('ships four usable defaults', () => {
-    expect(DEFAULT_AGENT_PRESETS).toHaveLength(4);
-    expect(new Set(DEFAULT_AGENT_PRESETS.map((p) => p.id)).size).toBe(4);
+  it('ships three usable defaults and no idle-task pill', () => {
+    // 2026-12-12 用户要求去掉首页「闲时任务」入口：它只是预填一句「低优先级…慢慢做」的提示词，
+    // 并不真正排队/延后执行，容易让人误以为有调度能力。定时/延后执行请用「自动化」。
+    expect(DEFAULT_AGENT_PRESETS.map((p) => p.id)).toEqual(['weekly-report', 'fix-error', 'ppt']);
+    expect(DEFAULT_AGENT_PRESETS.some((p) => p.id === 'idle-task' || p.label === '闲时任务')).toBe(false);
+    expect(new Set(DEFAULT_AGENT_PRESETS.map((p) => p.id)).size).toBe(3);
     for (const p of DEFAULT_AGENT_PRESETS) {
       expect(p.label.trim()).not.toBe('');
       expect(p.prompt.trim()).not.toBe('');
