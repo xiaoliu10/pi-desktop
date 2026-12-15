@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- While a task is running, the model's newest text now appears **below** the tool list instead of above it. Previously, when the model explained something and then kept running tools, that explanation was pushed out of view by the tool rows (one real case had 26 steps), so it looked as if the model had stopped producing text. Earlier narration stays where it happened, extension/compaction audit lines keep their chronological position, and scrolling up to read history is never pulled back down.
+
+### 中文
+
+- 任务运行中，模型最新输出的文字现在排在工具列表**下方**而不是上方。此前模型说完一段解释后又继续跑工具时，这段文字会被工具行顶出视口（实报一例 26 步），看起来像「模型没在说话」。更早的叙述仍留在发生时原位，扩展留痕 / 压缩行保持时序；手动上翻阅读历史不会被抢回底部。
+
 ## [0.1.71] - 2026-12-14
 
 ### English

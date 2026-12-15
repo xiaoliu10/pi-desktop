@@ -852,23 +852,45 @@ export const TurnArticle = memo(function TurnArticle({ m, liveTurn, retrying, su
                     : <div key={`${m.id}-folded-ans-${si}`} className="pi-msg__answer"><MessageParts parts={seg.parts} labels={labels} onOpenToolFile={onOpenToolFile} hiddenErrors={hiddenErrors} /></div>)}
                 </>;
               }
-              return segs.map((seg, si) => {
+              // R-render-13：模型说完一段话又接着跑工具时，把「最新那段正文」钉到本轮末尾——
+              // 贴底跟随的用户先看到模型在说什么，工具进度排在其后（此前正文被 26 步工具顶出
+              // 视口，用户感知为「没在输出」）。只钉正文：同段的扩展留痕 / 压缩行 / 错误 / 图片
+              // 留在原时序位（R-render 的时序语义不得移动）。下一段正文出现后它接替钉底位，
+              // 上一段回到时序位；元素 key 不变，React 只重排 DOM，不会重挂载丢内容。
+              const isNarration = (part: MessagePart) => part.kind === 'text' && !!part.text.trim();
+              let pinIndex = -1;
+              for (let i = segs.length - 1; i >= 0; i -= 1) {
+                const candidate = segs[i]!;
+                if (candidate.kind !== 'text' || !candidate.parts.some(isNarration)) continue;
+                if (segs.slice(i + 1).some(s => s.kind === 'steps' && s.parts.length > 0)) pinIndex = i;
+                break;
+              }
+              const blocks: Array<{ node: ReactNode; pinned?: boolean }> = [];
+              segs.forEach((seg, si) => {
               const liveSegment = si === segs.length - 1;
               const retryHead = retrying && si === lastStepsSegment;
               if (seg.kind === 'steps' && seg.parts.length > 0) {
                 // 只有「正在输出的那一轮」强制展开过程段（用户要求的运行中可见性）；更早的
                 // 轮次恢复完成态折叠——否则流式期间每拍都要为全部历史轮建 steps 树，
                 // 三级折叠门控形同虚设（实测这就是「打字还是卡」的直接原因）。
-                return <ExecutionGroup key={`${m.id}-seg-${si}`} turn={m} parts={seg.parts} running={liveSegment && !retrying} expanded={liveTurn} showElapsed={retryHead} headerChrome={retryHead} labels={labels} onOpenToolFile={onOpenToolFile} onCollapseAll={() => setProcessCollapsed(true)} />;
+                blocks.push({ node: <ExecutionGroup key={`${m.id}-seg-${si}`} turn={m} parts={seg.parts} running={liveSegment && !retrying} expanded={liveTurn} showElapsed={retryHead} headerChrome={retryHead} labels={labels} onOpenToolFile={onOpenToolFile} onCollapseAll={() => setProcessCollapsed(true)} /> });
+                return;
               }
-              if (seg.kind === 'text' && seg.parts.length > 0) {
-                if (seg.parts.every(part => hiddenErrors?.has(part.id))) return null;
-                // 最后一个 text 段且轮次在跑 = 正在流式输出的应答：走节流渲染
-                const streaming = liveTurn && liveSegment && si === segs.length - 1;
-                return <div key={`${m.id}-seg-${si}`} className="pi-msg__answer"><MessageParts parts={seg.parts} labels={labels} onOpenToolFile={onOpenToolFile} hiddenErrors={hiddenErrors} live={streaming} /></div>;
+              if (seg.kind !== 'text' || seg.parts.length === 0) return;
+              const visible = seg.parts.filter(part => !hiddenErrors?.has(part.id));
+              if (!visible.length) return;
+              // 最后一个 text 段且轮次在跑 = 正在流式输出的应答：走节流渲染
+              const streaming = liveTurn && liveSegment && si === segs.length - 1;
+              if (si === pinIndex) {
+                const tail = visible.filter(isNarration);
+                const rest = visible.filter(part => !isNarration(part));
+                if (rest.length) blocks.push({ node: <div key={`${m.id}-seg-${si}-meta`} className="pi-msg__answer"><MessageParts parts={rest} labels={labels} onOpenToolFile={onOpenToolFile} hiddenErrors={hiddenErrors} /></div> });
+                blocks.push({ pinned: true, node: <div key={`${m.id}-seg-${si}`} className="pi-msg__answer"><MessageParts parts={tail} labels={labels} onOpenToolFile={onOpenToolFile} hiddenErrors={hiddenErrors} live={streaming} /></div> });
+                return;
               }
-              return null;
+              blocks.push({ node: <div key={`${m.id}-seg-${si}`} className="pi-msg__answer"><MessageParts parts={visible} labels={labels} onOpenToolFile={onOpenToolFile} hiddenErrors={hiddenErrors} live={streaming} /></div> });
               });
+              return [...blocks.filter(b => !b.pinned).map(b => b.node), ...blocks.filter(b => b.pinned).map(b => b.node)];
             })()}</>;
           }
           // 完成态：思考与工具都是任务过程产物，统一收进「用时」折叠块，结论直接可见

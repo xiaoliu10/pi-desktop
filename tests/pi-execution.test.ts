@@ -256,3 +256,58 @@ describe('running head pinned to the top of the live turn', () => {
     expect(markup.match(/pi-execution__elapsed/g)).toHaveLength(1);
   });
 });
+
+describe('running turn pins the newest narration below trailing tools (R-render-13)', () => {
+  const labels = { you: '你', assistant: 'pi', simulatedRun: '演示', toolRunning: '运行中', toolDone: '完成', toolError: '失败', details: '详情', queued: '排队', working: '执行中' };
+  // 复刻 2026-12-15 用户截图：扩展留痕 + 模型正文之后，又跑了 26 步工具（贴底看不到正文）。
+  const trailing: PiEntry[] = Array.from({ length: 26 }, (_, i) => {
+    const callId = `lap-c${i}`;
+    const name = i % 2 ? 'read' : 'bash';
+    return [
+      // entry id 不得与正文条目 lap-a0 冲突：adapter 的 messageCache 按 entry.id 缓存，
+      // 撞 id 会把同一条消息塞进两个位置（正文重复渲染）。
+      { id: `lap-t${i}`, type: 'message', message: { role: 'assistant', timestamp: 100 + i, content: [{ type: 'toolCall', id: callId, name, arguments: i % 2 ? { path: `f${i}.ts` } : { command: `step ${i}` } }] } },
+      { id: `lap-out${i}`, type: 'message', message: { role: 'toolResult', toolCallId: callId, toolName: name, content: `out ${i}` } },
+    ];
+  }).flat();
+  const narration = '我会继续核对客户端的委托和成交两个页签。';
+  const branch: PiEntry[] = [
+    { id: 'lap-u1', type: 'message', message: { role: 'user', content: '继续核对' } },
+    { id: 'lap-x1', type: 'custom', customType: 'codemode-store', timestamp: 50 } as never,
+    { id: 'lap-a0', type: 'message', message: { role: 'assistant', timestamp: 60, content: [{ type: 'text', text: narration }] } },
+    ...trailing,
+  ];
+
+  it('live turn renders the newest narration after the trailing tool group, keeping the audit notice in place', () => {
+    const turn = executionTurns(historyToMessages(branch))[1]!;
+    expect(turn.liveSegments.map((s) => s.kind)).toEqual(['text', 'steps']);
+    const markup = renderToStaticMarkup(createElement(TurnArticle, { m: turn, liveTurn: true, labels } as never));
+    const tools = markup.indexOf('pi-execution__steps');
+    expect(tools).toBeGreaterThanOrEqual(0);
+    expect(markup.indexOf(narration)).toBeGreaterThan(tools); // 贴底先看到正文
+    expect(markup.split(narration).length - 1).toBe(1); // 不重复渲染
+    expect(markup.indexOf('扩展记录 · codemode-store')).toBeLessThan(tools); // 留痕仍在工具之前
+  });
+
+  it('does not pin when the narration is already the last segment, and keeps earlier narration in place', () => {
+    // [text, steps, text]：末段就是正文 → 不钉；早期叙述仍在工具之前（只钉最新一段）
+    const mid: PiEntry[] = [
+      { id: 'lpm-u1', type: 'message', message: { role: 'user', content: '做两步' } },
+      { id: 'lpm-a1', type: 'message', message: { role: 'assistant', timestamp: 10, content: [{ type: 'text', text: '早期叙述。' }] } },
+      { id: 'lpm-a2', type: 'message', message: { role: 'assistant', timestamp: 20, content: [{ type: 'toolCall', id: 'lpm-c1', name: 'bash', arguments: { command: 'x' } }] } },
+      { id: 'lpm-r1', type: 'message', message: { role: 'toolResult', toolCallId: 'lpm-c1', toolName: 'bash', content: 'ok' } },
+      { id: 'lpm-a3', type: 'message', message: { role: 'assistant', timestamp: 30, content: [{ type: 'text', text: '最新叙述。' }] } },
+    ];
+    const turn = executionTurns(historyToMessages(mid))[1]!;
+    expect(turn.liveSegments.map((s) => s.kind)).toEqual(['text', 'steps', 'text']);
+    const markup = renderToStaticMarkup(createElement(TurnArticle, { m: turn, liveTurn: true, labels } as never));
+    expect(markup.indexOf('早期叙述。')).toBeLessThan(markup.indexOf('pi-execution__steps'));
+    expect(markup.indexOf('最新叙述。')).toBeGreaterThan(markup.indexOf('pi-execution__steps'));
+  });
+
+  it('completed mode keeps the conclusion after the collapsed group', () => {
+    const turn = executionTurns(historyToMessages(branch))[1]!;
+    const done = renderToStaticMarkup(createElement(TurnArticle, { m: turn, liveTurn: false, labels } as never));
+    expect(done.indexOf(narration)).toBeGreaterThan(done.indexOf('pi-execution__steps'));
+  });
+});
