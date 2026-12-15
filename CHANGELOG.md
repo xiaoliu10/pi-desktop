@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- Stopping a running task now cancels **only the current turn** and keeps the follow-up queue intact (including image attachments) in the queue panel, waiting for your instruction instead of auto-sending. Previously Stop cleared the whole queue and pushed the plain text back into the composer — the queued text you spent ages writing got mixed in and screenshot attachments were lost on that path. You can now send each queued item with "Send now" (images re-attached), recall one into the composer (text + images), remove it, or keep typing a new prompt.
+
+### 中文
+
+- 停止运行中的任务现在只取消**当前这一回合**，追问队列（含图片附件）原样保留在队列面板，等待你的指令而不是自动发出。此前停止会清空整个队列并把纯文本回退到输入框——想很久打出来的排队内容被搅进输入框，截图附件在这条回退路径上必然丢失。现在可以逐条「立即」发送（图片随发重带）、取回某条到输入框（文字 + 图片）、删除，或继续补充新任务。
+
 ## [0.1.72] - 2026-12-15
 
 ### English

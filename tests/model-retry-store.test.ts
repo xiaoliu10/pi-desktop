@@ -61,7 +61,7 @@ describe('retry UI event integration', () => {
     rpc(start); rpc(start, other);
     usePiStore.getState().stop();
     expect(api.stop).toHaveBeenCalledTimes(1);
-    expect(api.stop).toHaveBeenCalledWith(run.key);
+    expect(api.stop).toHaveBeenCalledWith(run.key, true); // R-session-09：只取消当前回合，队列保留
     expect(usePiStore.getState().retrying[run.key]).toBeNull();
     expect(usePiStore.getState().retrying[other.key]).not.toBeNull();
     expect(usePiStore.getState().runs.find(item => item.key === run.key)?.status).toBe('stopping');
@@ -101,7 +101,7 @@ describe('retry UI event integration', () => {
     const retryGroup = Object.freeze({ group: 4, maxGroups: 10, phase });
     emit({ type: 'run', run: { ...run, retryGroup } });
     usePiStore.getState().stop();
-    expect(api.stop).toHaveBeenCalledWith(run.key);
+    expect(api.stop).toHaveBeenCalledWith(run.key, true); // R-session-09：只取消当前回合，队列保留
     expect(usePiStore.getState().runs.find(item => item.key === run.key)).toMatchObject({ status: 'stopping', retryGroup });
     expect(usePiStore.getState().runs.find(item => item.key === run.key)?.retryGroup).toBe(retryGroup);
     await vi.advanceTimersByTimeAsync(0);

@@ -195,7 +195,7 @@ export interface LocalPiApi extends importSettingsApi {
   /** 按需重拉斜杠命令列表（补全面板为空时自愈）；返回最新命令数。 */
   refreshCommands(key: string): Promise<number>;
   refreshModels(key: string): Promise<PiModelRefresh>;
-  stop(key: string): Promise<{ steering: string[]; followUp: string[] }>;
+  stop(key: string, retainQueue?: boolean): Promise<{ steering: string[]; followUp: string[] }>;
   /** Mutate the queued follow-ups of a running session: remove / edit / steer-now. */
   queueEdit(key: string, op: PiQueueOp): Promise<void>;
   /** pi 包管理：已装列表 / npm 市场搜索 / pi install|remove / 注册未登记的本地包。 */

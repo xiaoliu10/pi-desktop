@@ -280,7 +280,7 @@
 
 - 设置页的项目选择器合并三类来源：侧栏项目（`desktopPreferences.projects`）、已有覆盖但不在侧栏的目录、以及「其他目录…」通过 `pickDirectory` 选中的目录（主进程归一为 canonical 路径）。已配置覆盖的项目带「已配置」标记；默认选中当前会话或输入框所属项目。选中项目后复用同一个配对编辑器，保存按 `(cwd, pair)` 写入对应项目。
 - 有效配对按 canonical(cwd) 解析（`readEffectiveOrchestratorPair`：项目覆盖 → 全局 → undefined），通过目录符号链接打开也命中同一项；`pickDirectory` 在主进程边界即归一成真实路径，渲染层不做文件系统解析。
-- 保存配对（新增/修改/清除）触发 `onOrchestratorPreferencesChanged`：仍按旧配对运行的任务立即取消，Desktop 按顺序发送 `clear_queue` 和 `abort`，设置保存等待旧运行时确认停止。工具结果不再触发旧模型续轮。排队追问可通过停止操作取回，再次手动发送使用新配对。
+- 保存配对（新增/修改/清除）触发 `onOrchestratorPreferencesChanged`：仍按旧配对运行的任务立即取消，Desktop 按顺序发送 `clear_queue` 和 `abort`，设置保存等待旧运行时确认停止。工具结果不再触发旧模型续轮。排队追问在停止后保留在队列中（见 R-session-09），可逐条「立即」再次手动发送（使用新配对）或取回编辑。
 - 所有发送/角色切换/队列编辑入口在远端操作前先 `checkProjectPair`，配对不一致或缺失即 fail-closed；`queueEdit` 在清队列前和应答后都检查配对。若保存与编辑并发，按清队列应答收回原文与附件，每个输入只保留一次。
 
 **状态**：待发版。**上游依赖**：pi 的模型切换与状态回读。**回归触发**：项目偏好持久化、会话连接、模型切换、角色交接与队列路径，见 tests/orchestrator-{settings,composer,integration}.test.ts、tests/pi-backend.test.ts 与 tests/orchestrator-composer.browser.cjs。
@@ -739,6 +739,33 @@
 **状态**：已修复，单测红→绿 + 破坏性验证通过，待发版验收。
 
 **回归触发**：改 `backend.ts` 的 `compaction_start`/`compaction_end` 分支、`settleAfterCompact`、`compact()` 的异常分支；pi 改为手动压缩也发 `agent_settled` 时可简化但不得删除收口。
+
+### R-session-09　停止只取消当前回合：追问队列（含图片）原样保留、不自动发出
+
+**需求**：任务运行中点击停止，用户只想取消**当前这一回合**（例如模型陷入超长递归等待、CCR 卡住）。
+此前停止会 `clear_queue + abort` 清空整个追问队列，再把队列**纯文本**回退到输入框——① 想了几小时、
+打了一久的排队内容被搅进输入框，截图类附件在这条回退路径上必然丢失（pi 的 `clear_queue` 只回传
+文本，图片只存在于 Desktop 侧队列项里）；② 回退还会直接覆盖用户正在输入框里写的新内容（2026-12-15
+用户实报）。要求对齐 CLI Ctrl+C 的语义：**只中止当前回合，队列原地保留，等用户指令**。
+
+**验收**：
+- 停止（Composer 停止按钮、子代理面板停止）只发一次 `stop(key, true)`：当前回合 abort，追问队列
+  （含每项图片）保留在队列面板，状态回 idle；**不**把队列文本回退/拼接进输入框，草稿不被覆盖。
+- 保留不等于自动发出：停止后队列项不会自动 prompt；用户可逐条「立即」发送（`queueEdit now` 重发时
+  图片随 prompt 重新携带）、取回编辑（`queueRecall`：文字进输入框 + 图片进附件 chips）、删除，
+  也可以继续补充新的 prompt。后端 `deferredQueue` 与 `queueImages` 在停止路径不得被清空。
+- 通知文案如实：有保留项时说明「N 条追问（含图片）保留在队列中」，不再宣称「已恢复到输入框」。
+- 编排配对变更的取消（`pairStop`）沿用同一保留语义；`checkProjectPair` fail-closed 不受影响。
+- 回归：`tests/stop-retain-queue.test.ts`（store：retainQueue 传参、草稿不被覆盖、通知文案）、
+  `tests/stop-retain-backend.test.ts`（真实 fake-pi：停止后队列含图保留、不自动发、`queueEdit now`
+  带图重发单项）、`tests/stop-retain-queue.browser.cjs`（真实 Chromium：队列缩略图在、停止按钮、
+  草稿不覆盖、取回带图、立即发出）；`tests/queue-recall-images.test.ts` / `pi-queue-images.test.ts`
+  / `queue-row-images.test.ts` 保持绿。
+
+**状态**：已修复，单测 + 真实 Chromium 红→绿，待发版验收。
+
+**回归触发**：改 `adapter.ts` 的 `stop()`、`backend.ts` 的 `stop()/dispatchDeferred/queueEdit`
+或队列面板（QueueRow）时同步本条。已知边界：只调整渲染/停止路径，不动队列数据结构与转录顺序。
 
 ### R-session-08　扩展命令启动了自己的回合时，输入框不残留已发出的原文
 

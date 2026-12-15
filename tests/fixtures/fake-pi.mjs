@@ -138,7 +138,7 @@ function handle(r) {
   }
   return ok({text:'forked text',cancelled:false});
  case 'clear_queue': { const old=queue; queue={steering:[],followUp:[]}; ok(old); send({type:'queue_update', steering:[], followUp:[]}); return; }
- case 'abort': send({type:'agent_settled'}); return ok({});
+ case 'abort': streaming=false; send({type:'agent_settled'}); return ok({});
  default: return send({type:'response',id:r.id,success:false,error:'unsupported'});
  }
 }
