@@ -93,6 +93,7 @@ PI Desktop 通过 pi 的 RPC 模式驱动本地 pi。CLI 会话从磁盘发现�
 <table>
 <thead><tr><th>版本</th><th>发布内容</th></tr></thead>
 <tbody>
+<tr><td><strong>0.1.73</strong></td><td>停止运行中的任务现在只取消当前这一回合，追问队列（含图片附件）原样保留在队列面板，等待你的指令而不是自动发出。此前停止会清空整个队列并把纯文本回退到输入框——想很久打出来的排队内容被搅进输入框，截图附件必然丢失。现在可逐条「立即」发送（图片随发重带）、取回某条到输入框（文字+图片）、删除，或继续补充新任务。</td></tr>
 <tr><td><strong>0.1.72</strong></td><td>任务运行中，模型最新输出的文字现在排在工具列表下方：模型说完解释又继续跑工具时，文字不再被工具行顶出视口（实报一例 26 步）。更早的叙述与扩展留痕保持时序原位；手动上翻阅读历史不会被抢回底部。</td></tr>
 <tr><td><strong>0.1.71</strong></td><td>移除名不副实的首页「闲时任务」入口（只会预填提示词、不会排队，定时执行请用「自动化」）；docs 新增 Orca 编排/记忆与 Antigravity 额度对照的调研设计文档（仅文档）。</td></tr>
 <tr><td><strong>0.1.70</strong></td><td>内置 pi 升级到 1.10.0：长转录渲染大幅提速（5 万行一帧约 8ms），新增 GPT-6.3 Astra 与 llama.cpp 思考级别；修复模型切换后系统提示词残留旧模型名、AGENTS.md 经 symlink/大小写重复注入、缓存未命中误报模型切换等问题。</td></tr>
@@ -102,7 +103,6 @@ PI Desktop 通过 pi 的 RPC 模式驱动本地 pi。CLI 会话从磁盘发现�
 <tr><td><strong>0.1.66</strong></td><td>「设置 → 子代理」可查询本机 Antigravity CLI 账号额度（按模型组查看剩余比例与重置时间）。修复自动更新被删不掉的 <code>.update-old</code> 残留中断的问题：残留清理改为 best-effort，更新始终能完成。</td></tr>
 <tr><td><strong>0.1.65</strong></td><td>内置 pi 升级到 1.8.0，并支持本机 pi 1.8.x：可连接拒绝 <code>initialize</code> 的无状态 MCP 服务器，子代理用量可计入会话统计，多种供应商错误会自动重试。自定义 <code>models.json</code> 里用 <code>"api": "openrouter-images"</code> 配置 chat-completions 图像模型的条目需改为 <code>"openrouter-chat-images"</code>。</td></tr>
 <tr><td><strong>0.1.64</strong></td><td>可选把独立子代理交给本机 Antigravity（agy，官方 ACP 接口），CLI 缺失/失败/超时自动回退 Pi 子代理，面板实时显示其文本与最终答案。模型配置被外部改写后目录自动刷新，模型设置页支持滚动。编排相位不再改动你的访问模式、不再显示角色时间线，「始终允许本项目」对扩展工具真正生效。</td></tr>
-<tr><td><strong>0.1.63</strong></td><td>plan 收窄的工具表跨重启/切模式自动恢复（旧会话也能自愈找回写工具）。快捷键设置页秒开，不再等全量设置扫描。项目目录改为默认范围+审批入口，不再是硬边界。</td></tr>
 </tbody>
 </table>
 
