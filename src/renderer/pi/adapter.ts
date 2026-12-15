@@ -2521,7 +2521,8 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
       // 乐观反馈：立即置为 stopping，不等 IPC 往返，避免流式渲染繁工时按钮“按了没反应”。
       if (run.status === 'running') set({ runs: state.runs.map(r => (r.key === run.key ? { ...r, status: 'stopping' as const } : r)) });
       if (state.retrying[run.key]) set({ retrying: { ...get().retrying, [run.key]: null } });
-      // 停止会丢弃待分发的 steer：乐观气泡随之撤掉（未执行项由下方恢复到输入框）。
+      // 停止只取消当前回合：待分发的 steer 乐观气泡撤掉，追问队列（含图片）由后端
+      // retainQueue 原样保留——不再回退输入框（旧回退只带文本会丢图，还会覆盖正在写的草稿）。
       if (state.pendingSteer?.[run.key]) {
         const rest = { ...state.pendingSteer };
         delete rest[run.key];
@@ -2529,10 +2530,11 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
       }
       void attempt(async () => {
         try {
-          const queue = (await window.localPi!.stop(run.key)) as { steering: string[]; followUp: string[] };
-          const restored = [...queue.steering, ...queue.followUp].join('\n');
-          if (restored) set({ draftText: restored });
-          pushNotification({ kind: 'info', title: '已停止', body: '未执行的排队输入已恢复到输入框。', time: '刚刚' });
+          const queue = (await window.localPi!.stop(run.key, true)) as { steering: string[]; followUp: string[] };
+          const kept = (queue.steering?.length ?? 0) + (queue.followUp?.length ?? 0);
+          pushNotification({ kind: 'info', title: '已停止', body: kept > 0
+            ? `已停止当前任务。${kept} 条追问（含图片）保留在队列中，可逐条发送、编辑或取回。`
+            : '已停止当前任务。', time: '刚刚' });
         } catch (e) {
           // 被更新的 stop 接管（重复点击/长工具等待中再点）：结果由后者负责，静默忽略。
           if (!/停止请求已失效/.test(String((e as Error).message ?? e))) throw e;

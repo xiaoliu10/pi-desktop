@@ -99,7 +99,7 @@ const localPi: LocalPiApi = {
   resources: cwd => invoke('resources', cwd), connect: input => invoke('connect', input),
   sidecarEnsure: mainKey => invoke('sidecarEnsure', mainKey), sidecarBinding: mainKey => invoke('sidecarBinding', mainKey),
   runs: () => invoke('runs'), prompt: (key, text, behavior, images, firstPrompt) => invoke('prompt', key, text, behavior, images, firstPrompt),
-  stop: key => invoke('stop', key), queueEdit: (key, op) => invoke('queueEdit', key, op), close: key => invoke('close', key), refresh: key => invoke('refresh', key),
+  stop: (key, retainQueue) => invoke('stop', key, retainQueue), queueEdit: (key, op) => invoke('queueEdit', key, op), close: key => invoke('close', key), refresh: key => invoke('refresh', key),
   packageList: () => invoke('packageList'), packageSearch: q => invoke('packageSearch', q),
   packageCovers: names => invoke('packageCovers', names),
   packageInstall: (source, action) => invoke('packageInstall', source, action), packageRegister: spec => invoke('packageRegister', spec),
