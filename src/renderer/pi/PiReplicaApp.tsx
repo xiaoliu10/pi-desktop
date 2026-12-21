@@ -1105,6 +1105,16 @@ export default function PiReplicaApp() {
                 <button aria-label="关闭错误" onClick={s.dismissError}>×</button>
               </div>
             )}
+            {/* #243：编排任务活跃时斜杠命令被拒的可停留提示。普通错误横幅会被活跃任务的
+                agent_start/turn_start 自动清除，而拦截原因在任务收口前一直成立——独立展示、
+                只在任务终态（后端 run 事件）或用户点 × 时退场。 */}
+            {s.slashBlockHint && (!s.slashBlockHint.key || s.slashBlockHint.key === s.selectedKey) && (
+              <div className="pi-banner pi-banner--error pi-slash-block-hint" role="alert" data-testid="slash-block-hint">
+                <Icon name="info" size={13} />
+                <span>{s.slashBlockHint.message}</span>
+                <button aria-label="关闭拦截提示" onClick={s.dismissSlashBlockHint}>×</button>
+              </div>
+            )}
             {s.view === 'chat' && s.goalCommandResult && s.goalCommandResult.key === s.selectedKey && s.goalCommandResult.generation === run?.generation && (
               <div className="pi-banner pi-goal-command-result" role="status">
                 <span>{s.goalCommandResult.text}</span>

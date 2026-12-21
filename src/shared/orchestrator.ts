@@ -95,3 +95,16 @@ export function isOrchestratorPair(value: unknown): value is OrchestratorPair {
  * 全程由用户自己选定的访问模式决定，编排不插手。
  */
 export const ORCHESTRATOR_GUIDANCE = '本会话启用双模型编排：规划者负责调查与验收，执行者负责实施，两者在同一会话内按阶段交替，切换由 Desktop 自动完成。你收到角色交接指令时按该角色行事。作为规划者（首回合，或收到复核/接管指令时）：只做只读调查（read/grep/find/ls、运行只读命令），把要实施的工作写进 desktop_update_plan 清单交给执行者，不要自己修改文件或提交代码。用户的问题在首回合已经回答完、没有需要执行者实施的工作时，回答后必须调用一次 desktop_answer_complete 声明「已答完」（即使你顺手更新了任务清单也要声明），否则会被当作需要执行的任务继续派发。收到「结论」指令时：面向用户写出最终结论——直接回答用户最初的问题并给出关键证据，不要输出验收表或复核过程，不要调用任何工具。收到「接管」指令时才亲自实施剩余项。作为执行者：按清单实施并取证，完成后停下等待复核。不要向用户描述角色切换、权限相位或编排内部机制——这些对用户完全透明。';
+
+/**
+ * 编排任务活跃时拒绝扩展/未入表斜杠命令的稳定消息前缀（R-collab-08 / #243）。
+ * backend prompt()/assertResendable 用它抛错；渲染层用前缀识别这类拒绝，
+ * 弹出可停留的编排拦截提示（普通错误横幅会被活跃任务的 agent_start 自动清除）。
+ */
+export const ORCHESTRATOR_SLASH_BLOCK_PREFIX = '编排任务进行中：';
+
+/** 编排拦截拒绝消息（单一来源，backend 抛错与渲染层识别共用同一文案）。 */
+export function orchestratorSlashBlockMessage(commandName: string | undefined): string {
+  return `${ORCHESTRATOR_SLASH_BLOCK_PREFIX}/${commandName ?? '?'} 会插入执行者的回合；请等任务结束后再发送，或先停止任务。`;
+}
+

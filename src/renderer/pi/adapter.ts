@@ -1,5 +1,5 @@
 import { contextPrompt, isGoalSelectionCommand, isTurnStartingGoalCommand, parseContextPrompt, type ContextItem, type ThinkingLevel } from '../../shared/composer';
-import { isOrchestratorPair } from '../../shared/orchestrator';
+import { isOrchestratorPair, ORCHESTRATOR_SLASH_BLOCK_PREFIX } from '../../shared/orchestrator';
 import { ORCHESTRATOR_CONTINUE_CUSTOM_TYPE, readOrchestratorContinuation } from '../replica/chat/orchestrator-continuation';
 import { coalesceTextParts } from '../replica/chat/text-parts';
 import { closeTransientPopovers } from '../replica/popovers';
@@ -1007,6 +1007,10 @@ export interface PiReplicaState {
   error?: string;
   /** 错误归属的会话：横幅只在该会话内展示（无 key = 应用级错误，全局展示）。 */
   errorKey?: string;
+  /** #243：编排任务活跃时斜杠命令被拒的「可停留」提示。独立于 error 横幅——
+   *  活跃任务的 agent_start/turn_start 会自动清横幅，而拦截原因在任务收口前一直成立。
+   *  清除：用户点 ×、或该会话的编排任务事件到达终态（done/blocked/cancelled）。 */
+  slashBlockHint?: { key: string; message: string };
   /** 发送被临时状态拒绝（压缩中/忙碌/重试结算中）：进对话流的错误卡而非全局横幅，
    *  会话恢复（compaction_end / 下一轮开始 / 重发成功）后自动消失。 */
 
@@ -1087,6 +1091,7 @@ export interface PiReplicaActions {
   /** 清空全部通知。 */
   clearNotifications: () => void;
   dismissError: () => void;
+  dismissSlashBlockHint: () => void;
   /** 关闭对话流里的「暂时不能发送」错误卡（恢复后会自动消失，这里只是手动兜底）。 */
   dismissNotice: () => void;
   answerDialog: (response: { id: string; value?: string; confirmed?: boolean; cancelled?: boolean }) => void;
@@ -2041,9 +2046,13 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
             // 不随后续状态清除，任务停止后仍会挂着过期提示。按错误串判别而非 phase：
             // failed 组之后 pi 退出时 view.error 会被覆写为退出原因，必须照常横幅。
             if (event.run.error && event.run.error !== event.run.retryGroup?.error) set({ error: event.run.error, errorKey: event.run.key });
+            // #243：编排任务收口（done/blocked/cancelled）后拦截原因不再成立，提示退场。
+            if (state.slashBlockHint?.key === event.run.key && ['done', 'blocked', 'cancelled'].includes(event.run.orchestrator?.phase ?? '')) set({ slashBlockHint: undefined });
             break; }
           case 'closed':
             if (state.runs.some(r => r.key === event.key && r.generation !== event.generation)) break;
+            // #243：会话关闭后编排拦截提示一并退场（避免 selectedKey 仍指向该会话时残留）。
+            if (state.slashBlockHint?.key === event.key) set({ slashBlockHint: undefined });
             set({
               retrying: { ...state.retrying, [event.key]: null },
               runs: state.runs.filter((r) => !(r.key === event.key && r.generation === event.generation)),
@@ -2490,6 +2499,13 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
               && !composerDrafts.has(transientOwner)) stashComposerDraft(transientOwner, { text, items: state.contextItems });
             return;
           }
+          // #243：编排拦截拒绝（编排任务进行中：/xxx …）——普通错误横幅会被活跃任务的
+          // agent_start/turn_start 自动清除（且清除语义对这类错误不成立：任务收口前拦截
+          // 原因一直存在），所以额外落一个可停留的 slashBlockHint + 系统通知。
+          if (rawMessage.startsWith(ORCHESTRATOR_SLASH_BLOCK_PREFIX)) {
+            pushNotification({ kind: 'error', title: rawMessage, time: '刚刚' });
+            set({ slashBlockHint: { key: targetKey ?? sentOwner ?? '', message: rawMessage } });
+          }
           // Late rejection cannot erase another session's draft or an already confirmed send.
           set({ error: String((error as Error).message ?? error), errorKey: targetKey ?? undefined, sends: current.sends?.filter(s => s.id !== send.id || !!s.confirmedId),
             ...(composerKeyOf(current) === (own?.key ?? targetKey ?? sentOwner) && !own?.confirmedId && !current.draftText && !current.contextItems.length ? { draftText: text, contextItems: state.contextItems } : {}),
@@ -2881,6 +2897,7 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
     dismissNotification: (id) => set({ notifications: get().notifications.filter((n) => n.id !== id) }),
     clearNotifications: () => set({ notifications: [] }),
     dismissError: () => set({ error: undefined, errorKey: undefined }),
+    dismissSlashBlockHint: () => set({ slashBlockHint: undefined }),
     dismissNotice: () => set({ notice: undefined }),
 
     answerDialog: (response) => {
