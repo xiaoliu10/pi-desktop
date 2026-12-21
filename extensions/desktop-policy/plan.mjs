@@ -33,6 +33,17 @@ function builtinRegisterPlanTool(pi) {
 
 /** 计划模式白名单（index.mjs 用）：本工具名在 plan 模式下始终可用。 */
 export const PLAN_TOOL_NAME = 'desktop_update_plan';
+/** 纯问答收口声明：规划者用它声明「用户的问题已经回答完，没有需要执行者实施的工作」。 */
+export const ANSWER_TOOL_NAME = 'desktop_answer_complete';
+/** 注册纯问答声明工具（无副作用，仅返回确认文本；编排器在 tool_execution_end 识别该工具名）。 */
+export function registerAnswerTool(pi) {
+  pi.registerTool({
+    name: ANSWER_TOOL_NAME, label: '声明问题已答完',
+    description: 'Declare that the user\'s question has been fully answered in your reply and there is NO work to hand off to an executor. Call it once right after answering a pure Q&A question — even if you also updated the task checklist for your own notes. Without this call an answered question may be dispatched as a task and the user will see a review report instead of your answer.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    async execute() { return { content: [{ type: 'text', text: '已声明：问题已答完，无需派发执行。' }], details: { answered: true } }; }
+  });
+}
 
 /** 引导语（与 npm 包导出一致；index.mjs 注入 systemPrompt 用）。 */
 export const PLAN_CHECKLIST_GUIDELINE =

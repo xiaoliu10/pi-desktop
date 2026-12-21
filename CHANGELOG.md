@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- Orchestrator sessions now end with an actual answer. When the reviewer approves the executor's work, the planner gets one more turn to write the final conclusion for you, so the last thing you read is a direct answer to your question — not the reviewer's "accepted, item-by-item verified" table (a real session showed exactly that: a cost-estimation question was answered by a verification checklist). Pure questions are also closed correctly: when the planner has already answered and calls the new "question answered" declaration, nothing is dispatched to the executor even if it jotted down a task checklist for its own notes.
+
+### 中文
+
+- 编排会话现在以真正的回答收尾：复核者验收通过后，规划者会再写一个面向你的结论回合，你读到的最后一条是对问题的直接回答——不再是复核者的「验收通过 + 逐项复验表」（实报一个成本测算问题最后被一张复验表答非所问）。纯问答也能正确收口：规划者答完后调用新增的「问题已答完」声明，即使它顺手记了任务清单，也不会再派发执行者。
+
 ## [0.1.73] - 2026-12-15
 
 ### English

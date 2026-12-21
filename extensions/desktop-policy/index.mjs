@@ -1,13 +1,14 @@
 /** Tool-call policy; trusted extension Node code is outside this boundary. */
 import fs from 'node:fs';
 import { registerModelRefresh } from './model-refresh.mjs';
-import { registerDesktopPlan, PLAN_CHECKLIST_GUIDELINE } from './plan.mjs';
+import { registerDesktopPlan, registerAnswerTool, PLAN_CHECKLIST_GUIDELINE, ANSWER_TOOL_NAME } from './plan.mjs';
 import { installNetworkDiagnostics } from './network-diagnostics.mjs';
 import { classify, approvalMessage, approvalMeta, fileRevision, inputDigest, modes } from './policy.mjs';
 export default function desktopPolicy(pi) {
   // Local to the Desktop-launched pi process; never propagate a preload to tool subprocesses.
   if (process.env.PI_DESKTOP_PERMISSION) installNetworkDiagnostics();
   registerDesktopPlan(pi);
+  registerAnswerTool(pi);
   registerModelRefresh(pi);
   const labels = { plan: '计划模式', ask: '变更前确认', autoEdit: '自动编辑', fullAccess: '完全访问' };
   let mode = process.env.PI_DESKTOP_PERMISSION || 'ask';
@@ -114,7 +115,7 @@ export default function desktopPolicy(pi) {
     // （注册表有但未激活）；旧 --tools 白名单显式列出它们，plan 的只读边界保持同等能力。
     // ask_user_question 由 desktop-ask 扩展注册（Desktop 会话必装载）：plan 模式澄清需求
     // 的主通道；未注册时内核忽略该名字，无害。
-    pi.setActiveTools([...PLAN_READ_ONLY.filter(builtin), 'ask_user_question', 'desktop_update_plan']);
+    pi.setActiveTools([...PLAN_READ_ONLY.filter(builtin), 'ask_user_question', 'desktop_update_plan', ANSWER_TOOL_NAME]);
   };
   const restoreFromPlan = ctx => {
     if (toolsBeforePlan === undefined) {
@@ -178,7 +179,7 @@ export default function desktopPolicy(pi) {
     if (ctx.ui) ctx.ui.setStatus('desktop-policy', `工具权限：${labels[current]}`);
     const block = reason => { audit({ type: 'tool', tool: event.toolName, callId: event.toolCallId, decision: 'deny', reason }); return { block: true, reason }; };
     if (ctx.signal?.aborted) return block('运行已取消');
-    if (event.toolName === 'desktop_update_plan') return; // metadata-only tool registered above
+    if (event.toolName === 'desktop_update_plan' || event.toolName === ANSWER_TOOL_NAME) return; // metadata-only tools registered above
     const decision = classify({ mode: current, tool: event.toolName, input: event.input, cwd: ctx.cwd, builtin: builtin(event.toolName) });
     if (decision.action === 'deny') return block(decision.reason);
     if (decision.action === 'ask') {
