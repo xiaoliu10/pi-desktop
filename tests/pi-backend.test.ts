@@ -681,26 +681,62 @@ it('orchestrator idle with a leftover non-terminal task rejects extension comman
  const pair = { planner: { provider: 'test', modelId: 'fake-model' }, executor: { provider: 'test', modelId: 'fake-model' }, reworkLimit: 0 };
  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pair });
  await backend.refreshCommands(run.key);
- // 生产自愈路径：/stuck 假 running → forceSettle 置 idle 但不推进状态机，
- // 留下「idle + 任务 phase=planning 非终态 + taskId 残留」。审查 P0 复现形状。
+ // #243 语义修正（2026-12-21）：forceSettle 是「pi get_state 确认非流式」后的合成结算，
+ // 与真实 agent_settled 同语义——必须推进编排状态机。旧契约「置 idle 但不推进」会把任务
+ // 永远留在非终态：扩展命令被拒到用户手点停止为止（用户实报：模型空闲 15 分钟后
+ // /goal-resume 仍被拦），且之后的普通 prompt 被当作旧任务的 continue。
+ // 旧缺陷（命令回合 settle 被误认领 → 幻影 handoff）的入口已被 orchestratorBlocksSlash
+ // fail-closed 堵住；推进后任务到终态，本测试继续守住「无幻影派发」。
  await backend.prompt(run.key, '/stuck', 'followUp');
  await vi.waitFor(() => expect(backend.runs()[0].status).toBe('running'));
  const internals = (backend as any).active.get(run.key);
  await (backend as any).forceSettle(internals);
  await vi.waitFor(() => expect(backend.runs()[0].status).toBe('idle'));
  expect(internals.orchestrator.taskId).toBeTruthy();
- expect(internals.orchestrator.machine.task(internals.orchestrator.taskId).phase).toBe('planning');
+ // 合成结算推进状态机：planning 阶段无清单（planToolCalls=0）→ done（no-plan）。
+ await vi.waitFor(() => expect(internals.orchestrator.machine.task(internals.orchestrator.taskId).phase).toBe('done'));
+ expect(internals.orchestrator.machine.task(internals.orchestrator.taskId).handoffs.at(-1)?.reason).toBe('no-plan');
  const request = internals.client.request.bind(internals.client);
- const before = (await request('prompt_log')).length;
- // 修前：idle 判据放行 → 命令回合 settle 被当作旧任务结算 → 凭空派发 handoff。
- // 修后：任务非终态即「活跃」，拒绝并提示先停止，不产生任何新 prompt。
- await expect(backend.prompt(run.key, '/goal-list', 'followUp')).rejects.toThrow('编排任务进行中');
- expect((await request('prompt_log')).length).toBe(before);
- // 停止取消旧任务后，扩展命令恢复可用（被动路径）。
- await backend.stop(run.key);
- await vi.waitFor(() => expect(backend.runs()[0].status).toBe('idle'));
+ // 任务终态：扩展命令走「跳过 begin、编排被动」路径，不被拒。
  await backend.prompt(run.key, '/goal-list', 'followUp');
- expect(backend.runs()[0].orchestrator?.taskId).toBe(internals.orchestrator.taskId); // 不新建任务
+ const log = (await request('prompt_log')).map((e: any) => e.message);
+ // 无幻影派发：命令回合的 settle 不得被旧任务认领 → 不得出现凭空的 handoff 消息；
+ // 任务到终态后命令也不再新建任务。
+ expect(log.some((m: string) => m.startsWith('/desktop-retry-'))).toBe(false);
+ expect(backend.runs()[0].orchestrator?.taskId).toBe(internals.orchestrator.taskId);
+ // 新任务：普通文本在终态后 begin 新任务（先等命令回合的 run 视图落回 idle；
+ // internals.orchestrator.taskId 会被 begin 就地更新，先存旧值再比较）。
+ await vi.waitFor(() => expect(backend.runs()[0].status).toBe('idle'));
+ const previousTaskId = internals.orchestrator.taskId;
+ await backend.prompt(run.key, '继续做点别的', 'followUp');
+ expect(internals.orchestrator.taskId).not.toBe(previousTaskId);
+ expect(internals.orchestrator.machine.task(previousTaskId)?.phase).toBe('done'); // 旧任务仍是终态
+});
+
+it('#243 forceSettle heals a stalled executor turn: machine advances, pipeline completes, slash commands unblock', async () => {
+ const { root, backend } = setup();
+ const pair = { planner: { provider: 'test', modelId: 'fake-model' }, executor: { provider: 'test', modelId: 'fake-model' }, reworkLimit: 0 };
+ const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pair });
+ await backend.refreshCommands(run.key);
+ // 规划者写清单并结算（fixture /planwrite：plan tool 事件 + settled）→ 任务进入 executing，
+ // 随后派发执行者；fixture 对 executor handoff 走 /long 语义（agent_start 后不结算）→
+ // 复现 issue #243 的「执行者回合丢失 agent_settled，任务卡 executing」。
+ await backend.prompt(run.key, '/planwrite', 'followUp');
+ const internals = (backend as any).active.get(run.key);
+ const taskOf = () => internals.orchestrator.machine.task(internals.orchestrator.taskId);
+ // 规划者回合真实结算（清单写入 → executing）后，executor handoff 派发并开始假 running。
+ await vi.waitFor(() => expect(taskOf()?.phase).toBe('executing'), { timeout: 8000 });
+ await vi.waitFor(() => expect(backend.runs()[0].status).toBe('running'), { timeout: 8000 });
+ // 活跃任务期间扩展命令被拒（fail-closed，现状行为不变）。
+ await expect(backend.prompt(run.key, '/goal-resume', 'followUp')).rejects.toThrow('编排任务进行中');
+ // 自愈：forceSettle 合成结算 → 状态机推进（executing → reviewing）→ 规划者复核回合
+ // （fixture 对 planner handoff 正常结算）→ review-passed → concluding → done。
+ await (backend as any).forceSettle(internals);
+ await vi.waitFor(() => expect(taskOf()?.phase).toBe('done'), { timeout: 8000 });
+ expect(taskOf()!.handoffs.map((h: any) => h.reason)).toEqual(['plan-written', 'executor-done', 'review-passed', 'concluded']);
+ // 任务终态后扩展命令不再被编排拦截：fake-pi 对 /goal-resume 无扩展处理，走普通回合
+ // 正常启动（resolve 即解锁证明——修前这里是「编排任务进行中」拒绝）。
+ await expect(backend.prompt(run.key, '/goal-resume', 'followUp')).resolves.toBeDefined();
 });
 
 it('orchestrator dispatching window (idle but task non-terminal) rejects extension commands', async () => {

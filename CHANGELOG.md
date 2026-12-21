@@ -3,6 +3,18 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- Orchestrator slash-command blocks are now visible and stay visible. Sending an extension command like `/goal-resume` while an orchestrator task is running used to look like the app ignored you: the rejection banner was instantly wiped by the active task's own event stream. The rejection now shows as a dismissible hint above the composer (plus a system notification), the command text returns to the input, and the hint only leaves when the task actually finishes — an active task no longer erases it.
+- The phantom-idle self-heal now finishes the job. When Desktop recovers a stalled run (task looks running but the model is actually idle), the orchestrator state machine now advances like a real settlement: the task moves on or completes instead of staying stuck "active" forever — previously an extension command could stay blocked for 15+ minutes until you manually stopped the task.
+
+### 中文
+
+- 编排会话的斜杠命令拦截现在可见且不会消失。任务运行中发送 `/goal-resume` 之类的扩展命令，以前看起来像「发送没反应」：拒绝横幅刚出现就被活跃任务自己的事件流抹掉。现在拒绝以可关闭的提示条显示在输入框上方（并弹系统通知），命令文字退回输入框，提示只在任务真正收口后才退场——活跃任务不再把它擦掉。
+- 假 idle 自愈现在会做完收尾。Desktop 自愈卡死的运行（看起来在跑、实际模型已空闲）时，编排状态机会像真实结算一样推进：任务继续走完或收口，而不是永远卡在「活跃」——以前扩展命令可能被拦 15 分钟以上，直到你手动停止任务。
+
 ## [0.1.74] - 2026-12-21
 
 ### English

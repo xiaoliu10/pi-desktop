@@ -28,7 +28,7 @@ import { loadContinuations, recordContinuation, resolveContinuation, saveContinu
 import { OrchestratorMachine, PLAN_TOOL_NAME, ANSWER_TOOL_NAME } from './orchestrator';
 import { classifySlashInput, type SlashInputDecision } from '../../shared/slash-input';
 import { readEffectiveOrchestratorPair, readProjectOrchestratorPair } from './settings-service';
-import { isOrchestratorPair, ORCHESTRATOR_GUIDANCE, type OrchestratorPair } from '../../shared/orchestrator';
+import { isOrchestratorPair, ORCHESTRATOR_GUIDANCE, orchestratorSlashBlockMessage, type OrchestratorPair } from '../../shared/orchestrator';
 /** prompt 出栈前登记的图片 sidecar：pi 的 queue_update 只回文本，权威队列到达后
  *  按 文本+behavior+出现次序 把图接回。at 用于过期清理（暂存一直未被任何 queue_update
  *  确认 = pi 已直接分发或丢弃该项，不能再把图配给后来同文本的纯文本排队项）。 */
@@ -728,6 +728,11 @@ export class PiBackend {
     void this.flushPendingSwitches(key);
     if (run.view.retryGroup?.phase === 'completed') this.dispatchDeferred(run);
     this.emit({ type: 'run', run: { ...run.view } });
+    // 与 agent_settled 同语义收尾（#243）：假 running 自愈把 run 拉直为 idle 后，编排状态机
+    // 必须同步推进——否则任务 phase 永远非终态，扩展斜杠命令被 orchestratorBlocksSlash
+    // 拦到用户手点停止为止（2026-12-21 实报：模型空闲 15 分钟后 /goal-resume 仍被拒）。
+    // advanceOrchestrator 自带 stopEpoch/generation/dispatching 守卫，与正常结算同一入口。
+    if (run.orchestrator) void this.advanceOrchestrator(run);
   }
   private onEvent(run: Running, event: Record<string, any>) {
     if (this.active.get(run.view.key) !== run) return;
@@ -1138,7 +1143,7 @@ export class PiBackend {
     // forceSettle 自愈会留下「idle + 非终态任务」，批准→派发的 RPC 窗口也是 idle+dispatching。
     // 空闲且无活跃任务时才放行扩展命令（见下方 begin 跳过：编排对该回合保持被动）。
     if (this.orchestratorBlocksSlash(run, slashDecision)) {
-      throw new Error(`编排任务进行中：/${slashDecision.commandName} 会插入执行者的回合；请等任务结束后再发送，或先停止任务。`);
+      throw new Error(orchestratorSlashBlockMessage(slashDecision.commandName));
     }
     if (images !== undefined && !Array.isArray(images)) throw new Error('图片格式无效');
     if (images?.length) {
@@ -1287,7 +1292,7 @@ export class PiBackend {
     // 与 prompt() 同口径：编排任务活跃时拒绝扩展/未入表命令，避免 fork 截断后才被拒的半提交态。
     const decision = classifySlashInput(text, run.view.commands);
     if (this.orchestratorBlocksSlash(run, decision)) {
-      throw new Error(`编排任务进行中：/${decision.commandName} 会插入执行者的回合；请等任务结束后再发送，或先停止任务。`);
+      throw new Error(orchestratorSlashBlockMessage(decision.commandName));
     }
   }
 

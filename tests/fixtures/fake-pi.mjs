@@ -76,6 +76,26 @@ function handle(r) {
   if(r.message.startsWith('/swallow')) return ok({disposition:'handled'});
   if(r.message === '/crash') return process.exit(7);
   if(r.message === '/dialog') { pendingUi=r; send({type:'extension_ui_request',id:'dialog',method:'confirm',title:'Confirm?'}); return; }
+  // #243 编排自愈场景：规划者写清单并正常结算（planToolCalls=1 → executing）。
+  if(r.message === '/planwrite') {
+    ok({});
+    send({type:'agent_start'});
+    send({type:'tool_execution_start',toolName:'desktop_update_plan',toolCallId:'plan-1',args:{plan:[{step:'x',status:'in_progress'}]}});
+    send({type:'tool_execution_end',toolName:'desktop_update_plan',toolCallId:'plan-1',result:{}});
+    send({type:'agent_end',messages:[]});
+    setTimeout(()=>send({type:'agent_settled'}), 30);
+    return;
+  }
+  // 编排 handoff 消息按角色分流：执行者回合丢失 agent_settled（假 running，等 forceSettle
+  // 自愈推进状态机）；规划者复核/结论回合正常结算，让 forceSettle 后流水线能自己跑完。
+  if(r.message.startsWith('/desktop-retry-')) {
+    ok({});
+    const isExecutor = r.message.includes('"role":"executor"');
+    if(isExecutor) { streaming=true; send({type:'agent_start'}); return; }
+    send({type:'agent_start'}); send({type:'agent_end',messages:[]});
+    setTimeout(()=>send({type:'agent_settled'}), 30);
+    return;
+  }
   if(r.message === '/long') { ok({}); streaming=true; send({type:'agent_start'}); return; }
   if(r.message === '/endlong') { streaming=false; send({type:'agent_settled'}); return ok({}); }
   // 假 running：agent_start 后既不结算也不 streaming（pi 循环已结束但 Desktop 没收到事件），

@@ -645,7 +645,7 @@
 - **技能（`/skill:<name>`）与 prompt 模板**：内核在回合开始前做纯文本展开，展开后就是普通文本、走正常回合，对编排状态机完全透明 → 两种受限模式都**放行**。
 - **扩展命令（source=extension，如 pi-goal-x 的 `/goal`）**：handler 立即执行并自行管理回合（`sendUserMessage` 起引导式起草回合，内核回 `disposition:'handled'`）。
   - 编排**无活跃任务**时：**放行且编排被动**——backend 对该输入跳过 `machine.begin()`/`applyRole`，命令自管的回合作为普通回合运行、编排不认领，随后的普通输入照常开启任务。旧设计（#236，begin 先于 disposition）会让不产生回合的命令把任务挂在 planning 永久等待——跳过 begin 后挂死条件不存在。用户 2026-12-11 实报「goal 命令怎么没有了」：根因正是菜单过滤 + 后端拒绝让编排会话完全无法使用 /goal。
-  - 编排任务**活跃**时：**拒绝**（文案点名命令与「插入执行者回合」原因，提示先停止任务）。**「活跃」≠ 仅 status running**：`forceSettle` 自愈会留下「idle + 非终态任务 + taskId 残留」，批准计划→派发执行者的 RPC 窗口也是「idle + dispatching」。判据 = `status!=='idle' || dispatching || (taskId 且任务非终态)`（`orchestratorBlocksSlash`）。若仅按 status 判，残留非终态任务会把命令回合的 `agent_settled` 当作该任务结算 → 凭空派发执行者/复核 handoff（审查 P0，已用 forceSettle 探针复现并补回归用例）。
+  - 编排任务**活跃**时：**拒绝**（文案点名命令与「插入执行者回合」原因，提示先停止任务；文案单一来源 `orchestratorSlashBlockMessage`，backend 抛错与渲染层识别共用前缀 `ORCHESTRATOR_SLASH_BLOCK_PREFIX`）。#243（2026-12-21）：拒绝必须**可见且可停留**——普通 error 横幅会被活跃任务的 `agent_start`/`turn_start` 自动清除，而拦截原因在任务收口前一直成立；渲染层对这类拒绝额外落 `slashBlockHint`（composer 上方提示 + 系统通知 + 文字退回输入框），仅在任务终态 run 事件或用户点 × 时退场。同一语义修正：`forceSettle` 合成结算（pi `get_state` 确认非流式）与真实 `agent_settled` 同语义，必须推进编排状态机——旧契约「置 idle 不推进」把任务永远留在非终态，扩展命令被拒到用户手点停止为止（用户实报：模型空闲 15 分钟后 `/goal-resume` 仍被拦），且旧「命令回合 settle 被误认领 → 幻影 handoff」的入口已被活跃判据 fail-closed 堵住，推进后任务到终态、新 prompt 正常 begin 新任务。**「活跃」≠ 仅 status running**：`forceSettle` 自愈会留下「idle + 非终态任务 + taskId 残留」，批准计划→派发执行者的 RPC 窗口也是「idle + dispatching」。判据 = `status!=='idle' || dispatching || (taskId 且任务非终态)`（`orchestratorBlocksSlash`）。若仅按 status 判，残留非终态任务会把命令回合的 `agent_settled` 当作该任务结算 → 凭空派发执行者/复核 handoff（审查 P0，已用 forceSettle 探针复现并补回归用例）。
   - 计划模式：维持**拒绝**（只读研究契约不变，含未知命令 fail-closed）。
 - **未知命令**（命令表未命中）：编排**无活跃任务**时原文透传内核按普通文本处理（等同普通输入，正常 begin）；编排**任务活跃**时与扩展命令一样 **fail-closed 拒绝**——命令表可能陈旧（首拉成功但名单不同 / >8s 迟注册，现有只增不减的复检覆盖不到），真扩展命令会被误分为 unknown 而透传插进执行者回合。计划模式仍一律拒绝。
 - 渲染层：编排会话无活跃任务时菜单展示全部命令；任务活跃（运行中）时过滤扩展命令；普通会话不过滤。
@@ -656,13 +656,13 @@
 - 编排无活跃任务发 `/goal …`：原文透传、不新建 taskId、异步起的回合作为普通回合跑完、会话回 idle 后普通输入照常 begin（goal drafting flow）。
 - 编排无活跃任务发无回合扩展命令（`/goal-list`）：放行、无任务残留、会话仍 idle（no-turn flow）。
 - 编排运行中发扩展命令：拒绝（「编排任务进行中」），不排队不透传；停止后编排不受损。
-- **编排 idle + 非终态残留任务（forceSettle 形状）发扩展命令：拒绝，prompt_log 不新增任何 handoff；停止取消旧任务后扩展命令恢复被动可用**（leftover non-terminal 回归用例）。
+- **forceSettle 合成结算推进状态机（#243）**：执行者回合丢失 `agent_settled`（fixture `/planwrite` 写清单 + executor handoff 假 running）→ 活跃期扩展命令被拒 → forceSettle 后状态机经 executor-done/review-passed/concluded 跑到 done、`/goal-resume` 正常启动（`tests/pi-backend.test.ts` forceSettle heals 用例；变异验证：stash forceSettle 推进补丁，用例超时必红）。**任务终态后**：无幻影 handoff（prompt_log 无 `/desktop-retry-`）、命令不新建任务、普通文本 begin 新任务（leftover non-terminal 用例已按新契约改写）。**渲染层**：拦截拒绝 → slashBlockHint 可见 + 文字退回 + 通知；`agent_start` 清普通横幅但**不清** hint；终态 run 事件清 hint（`tests/slash-block-hint.browser.cjs`，stash 渲染层补丁必红）。
 - **派发窗口（idle + dispatching + 非终态）发扩展命令：拒绝**（dispatching window 用例）。
 - **陈旧命令表 + 活跃任务发未入表命令：fail-closed 拒绝**（stale command table 用例）。
 - 计划模式：技能放行，扩展/未知命令仍报「计划模式不运行斜杠命令」。
 - 渲染层：编排空闲菜单含 `/goal`；运行中只剩 skill/prompt；普通会话不变（`tests/orchestrator-slash.browser.cjs`）。变异验证：还原 begin-skip、把活跃判据退化为仅 status、或移除 unknown fail-closed，对应用例必红。
 
-**状态**：实现与测试通过，待审查 / 发版验收。取代 #236（0.1.67）的「编排一律拒绝扩展命令」语义；2026-12-11 独立审查后把拒绝判据从「运行中」升级为「任务活跃」并补 unknown 活跃期 fail-closed。
+**状态**：实现与测试通过，待审查 / 发版验收。取代 #236（0.1.67）的「编排一律拒绝扩展命令」语义；2026-12-11 独立审查后把拒绝判据从「运行中」升级为「任务活跃」并补 unknown 活跃期 fail-closed；2026-12-21 #243 补拒绝的可停留反馈 + forceSettle 推进语义修正（同日，本条对应「orchestrator idle with a leftover non-terminal task」回归用例按新契约改写）。
 
 **回归触发**：改 `src/shared/slash-input.ts` 分类/过滤、`backend.ts` 的 `orchestratorBlocksSlash`/`assertPlanSlashAllowed`/prompt() begin-skip/assertResendable 同口径、`PiReplicaApp.tsx` slashCommands memo、fake-pi 命令表与 /goal、/goal-list fixture 时必须同步本条。
 
