@@ -12,6 +12,8 @@ import { ORCHESTRATOR_DEFAULT_REWORK_LIMIT } from '../../shared/orchestrator';
 
 /** 规划者写计划清单所用的工具（与 extensions/desktop-policy/plan.mjs 一致）。 */
 export const PLAN_TOOL_NAME = 'desktop_update_plan';
+/** 规划者声明「问题已答完、无需派发执行」的工具（纯问答收口）。 */
+export const ANSWER_TOOL_NAME = 'desktop_answer_complete';
 
 /** 规划者接管阶段允许的自我修订上限：接管回合继续改清单的次数达到该值即视为
  *  决策模型自身停滞（agy 的 loop-detection 思路：重复模式触发终止），转 blocked。
@@ -21,6 +23,8 @@ export const ORCHESTRATOR_TAKEOVER_STALL_LIMIT = 3;
 export interface SettledFacts {
   /** 本回合内调用 desktop_update_plan 的次数（≥1 即视为写了/改了计划）。 */
   planToolCalls: number;
+  /** 本回合内规划者调用了 desktop_answer_complete（声明「用户的问题已经回答完，没有要执行的工作」）。 */
+  answered?: boolean;
 }
 
 export class OrchestratorMachine {
@@ -46,7 +50,7 @@ export class OrchestratorMachine {
 
   /** 规划者是否处于只读阶段（规划首回合与复核都不该改文件）。
    *  diagnosing 是返工耗尽后的接管阶段：规划者此刻在亲自执行，必须有写权限。 */
-  plannerReadOnly(task: OrchestratorTask) { return task.phase === 'planning' || task.phase === 'reviewing'; }
+  plannerReadOnly(task: OrchestratorTask) { return task.phase === 'planning' || task.phase === 'reviewing' || task.phase === 'concluding'; }
 
   /**
    * 一个 pi 回合结算。返回更新后的任务；未知/已终态任务返回 undefined（调用方不得续跑）。
@@ -61,6 +65,9 @@ export class OrchestratorMachine {
     const wrotePlan = facts.planToolCalls > 0;
     switch (task.phase) {
       case 'planning':
+        // 规划者明确声明「已答完」：纯问答立即收口，即使它顺手更新过任务清单也不派发执行者
+        // （2026-12-21 用户实报：纯问答被当任务派发，复核表成了对用户的最后回答）。
+        if (facts.answered) { task.phase = 'done'; task.endedAt = Date.now(); task.handoffs.push({ id: `${taskId}-h${++this.seq}`, seq: this.seq, from: 'user', to: 'planner', at: Date.now(), reason: 'answered', planRevision: task.planRevision }); return task; }
         if (!wrotePlan) { task.phase = 'done'; task.endedAt = Date.now(); task.handoffs.push({ id: `${taskId}-h${++this.seq}`, seq: this.seq, from: 'user', to: 'planner', at: Date.now(), reason: 'no-plan', planRevision: 0 }); return task; }
         task.planRevision += 1; // 一个回合 = 一次修订，调用次数不是版本数
         handoff('executor', 'plan-written');
@@ -71,7 +78,13 @@ export class OrchestratorMachine {
         task.phase = 'reviewing';
         return task;
       case 'reviewing':
-        if (!wrotePlan) { task.phase = 'done'; task.endedAt = Date.now(); task.handoffs.push({ id: `${taskId}-h${++this.seq}`, seq: this.seq, from: 'executor', to: 'planner', at: Date.now(), reason: 'plan-unchanged', planRevision: task.planRevision }); return task; }
+        if (!wrotePlan) {
+          // 验收通过 ≠ 任务结束：复核者的「验收通过 + 复验表」不能是对用户的最后一条消息。
+          // 交给规划者一个只写结论的收口回合，让它直接回答用户最初的问题。
+          handoff('planner', 'review-passed');
+          task.phase = 'concluding';
+          return task;
+        }
         if (task.reworks >= this.defaultReworkLimit) {
           // 返工耗尽不是终态（目标明确时任务必须推进，参考 Antigravity 的 goal mode）：
           // 决策模型亲自接管剩余项。takeoverTurns 归零开护栏计数。
@@ -84,6 +97,11 @@ export class OrchestratorMachine {
         task.reworks += 1;
         handoff('executor', 'plan-revised');
         task.phase = 'executing';
+        return task;
+      case 'concluding':
+        // 结论回合结束即收口；该回合里再写清单不算修订（不得回到执行）。
+        task.phase = 'done'; task.endedAt = Date.now();
+        task.handoffs.push({ id: `${taskId}-h${++this.seq}`, seq: this.seq, from: 'planner', to: 'planner', at: Date.now(), reason: 'concluded', planRevision: task.planRevision });
         return task;
       case 'diagnosing':
         // 正常路径不会到这里（接管回合由 recordTakeoverTurn 结算），防御：按停滞计。

@@ -24,6 +24,40 @@ describe('OrchestratorMachine', () => {
     expect(next.handoffs.every(h => h.to !== 'executor')).toBe(true);
   });
 
+  it('review passed is not the end: the planner gets a concluding turn so the user sees an answer, not a review report', () => {
+    const m = new OrchestratorMachine(pair);
+    m.begin('t1');
+    m.onSettled('t1', { planToolCalls: 1 });            // planning → executing
+    m.onSettled('t1', { planToolCalls: 0 });            // executing → reviewing
+    const concluding = m.onSettled('t1', { planToolCalls: 0 }); // review passed
+    expect(concluding.phase).toBe('concluding');
+    expect(concluding.activeRole).toBe('planner');
+    expect(m.modelFor(concluding)).toEqual(pair.planner);
+    expect(concluding.handoffs.at(-1)?.reason).toBe('review-passed');
+    // 结论回合结束即收口；结论回合再写清单不算修订（不得回到 executing）
+    const done = m.onSettled('t1', { planToolCalls: 1 });
+    expect(done.phase).toBe('done');
+    expect(done.handoffs.at(-1)?.reason).toBe('concluded');
+    expect(done.handoffs.some(h => h.to === 'executor' && h.reason === 'plan-revised')).toBe(false);
+  });
+
+  it('planner declares the question answered (no work to delegate): task done without an executor or a review round', () => {
+    const m = new OrchestratorMachine(pair);
+    m.begin('t1');
+    // 规划者既回答了问题，又顺手记了笔记（调用了清单工具）——旧行为会误派发执行者。
+    const next = m.onSettled('t1', { planToolCalls: 1, answered: true });
+    expect(next.phase).toBe('done');
+    expect(next.handoffs.map(h => h.reason)).toEqual(['answered']);
+    expect(next.handoffs.every(h => h.to !== 'executor')).toBe(true);
+  });
+
+  it('answered flag never overrides a real plan when the planner did not answer: still hands off', () => {
+    const m = new OrchestratorMachine(pair);
+    m.begin('t1');
+    const next = m.onSettled('t1', { planToolCalls: 1, answered: false });
+    expect(next.phase).toBe('executing');
+  });
+
   it('planner writes checklist → hand off to executor; executor settles → planner reviews; unchanged plan → done', () => {
     const m = new OrchestratorMachine(pair);
     m.begin('t1');
@@ -38,9 +72,13 @@ describe('OrchestratorMachine', () => {
     expect(review.activeRole).toBe('planner');
     expect(review.handoffs.at(-1)?.reason).toBe('executor-done');
 
+    // 复核通过 → 规划者收口回合 → 结论回合后 done（R-plan-02：最后一条必须是回答）
+    const concluding = m.onSettled('t1', { planToolCalls: 0 });
+    expect(concluding.phase).toBe('concluding');
+    expect(concluding.handoffs.at(-1)?.reason).toBe('review-passed');
     const done = m.onSettled('t1', { planToolCalls: 0 });
     expect(done.phase).toBe('done');
-    expect(done.handoffs.at(-1)?.reason).toBe('plan-unchanged');
+    expect(done.handoffs.at(-1)?.reason).toBe('concluded');
   });
 
   it('planner revises plan during review → executor again; exhausted rework enters planner takeover', () => {

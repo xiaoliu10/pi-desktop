@@ -38,7 +38,7 @@ async function harness(script: Script, holdExecutor?: Promise<void>, persisted =
   roots.push(root);
   const agent = path.join(root, 'agent'); const project = path.join(root, 'project'); const owned = path.join(agent, 'sessions', 'desktop');
   fs.mkdirSync(project, { recursive: true }); fs.mkdirSync(owned, { recursive: true });
-  const requests: Array<{ model: string; lastRole: string; turn: number; tools: string[]; firstUser: string; system: string }> = [];
+  const requests: Array<{ model: string; lastRole: string; turn: number; tools: string[]; firstUser: string; lastUser: string; system: string }> = [];
   const turnCounter: Record<string, number> = {};
   server = http.createServer(async (req, res) => {
     let raw = ''; for await (const c of req) raw += c;
@@ -48,7 +48,7 @@ async function harness(script: Script, holdExecutor?: Promise<void>, persisted =
     const turn = turnCounter[body.model] ?? 1;
     const firstUser = JSON.stringify(((body.messages ?? []).find((m: any) => m.role === 'user')?.content ?? ''));
     const system = JSON.stringify((body.messages ?? []).filter((m: any) => m.role === 'system').map((m: any) => m.content));
-    requests.push({ model: body.model, lastRole: (body.messages ?? []).at(-1)?.role, turn, tools: (body.tools ?? []).map((t: any) => t.function.name), firstUser, system });
+    requests.push({ model: body.model, lastRole: (body.messages ?? []).at(-1)?.role, turn, tools: (body.tools ?? []).map((t: any) => t.function.name), firstUser, lastUser: JSON.stringify((body.messages ?? []).at(-1)?.content ?? ''), system });
     if (body.model === 'model-b') await holdExecutor;
     const { deltas, finish } = script(body.model, turnStart, turn);
     if (finish === '401') {
@@ -121,6 +121,57 @@ it.skipIf(!real).each(['tool', 'equal override', 'edit race'])('stops the old mo
   expect(requests.slice(before).map(r => [r.model, r.lastRole])).toEqual([[global.planner.modelId, 'user']]);
 }, 30000);
 
+// R-plan-02（2026-12-21 用户实报）：复核通过后对话的最后一条消息必须是规划者对用户问题的
+// 直接回答，不能是复核者的「验收通过 + 复验表」。
+it.skipIf(!real)('review pass is followed by a planner concluding turn that is the last assistant message', async () => {
+  // 首回合：规划者写清单（工具调用后同回合续跑，直接给结论式文字结束首回合）。
+  // 用 turnStart（最后一条消息是 user）区分新回合；工具结果续跑的最后一条消息是 tool，不是 turnStart。
+  let plannerTurns = 0;
+  const { root, backend, requests, events } = await harness((model, turnStart) => {
+    if (model === 'model-a') {
+      if (!turnStart) return { deltas: [text('PLANNER continuing after tool result')], finish: 'stop' };
+      plannerTurns += 1;
+      // 规划者第 1 个回合 = 首回合（写清单）；第 2 = 复核；第 3 = 结论
+      if (plannerTurns === 1) return { deltas: [planCall('p1', 'compute cost uplift')], finish: 'tool_calls' };
+      return { deltas: [text(plannerTurns === 2 ? 'REVIEW: looks fine' : 'CONCLUSION: cost rises about 24% at 91% hit rate.')], finish: 'stop' };
+    }
+    return { deltas: [text('EXECUTED')], finish: 'stop' };
+  });
+  const r = await backend.connect({ cwd: root, permission: 'fullAccess', trustProject: false, orchestrator: PAIR });
+  await backend.prompt(r.key, '如果缓存命中率下降 5 个百分点，成本上浮多少？', 'followUp');
+  await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'), { timeout: 60000 });
+  // 角色序列：规划(写清单) → 执行 → 复核 → 结论，结论回合由规划者模型承担
+  const roleSeq = requests.map(x => x.model);
+  expect(roleSeq.at(-1)).toBe('model-a');
+  // 第 2 个 model-a 是首回合写清单后的工具结果续跑（同一规划回合，非新相位）
+  expect(roleSeq).toEqual(['model-a', 'model-a', 'model-b', 'model-a', 'model-a']);
+  const lastPrompt = requests.at(-1)!;
+  expect(lastPrompt.lastRole).toBe('user');
+  expect(lastPrompt.firstUser).toContain('缓存命中率');
+  // 结论指令不得要求验收表 / 工具调用
+  // 结论指令 = 面向用户的结论，不是复核指令，也不是验收表
+  const instruction = requests.at(-1)!.lastUser; // 本次 handoff 指令（最后一条 user 消息）
+  expect(instruction).toContain('最终结论');
+  expect(instruction).not.toContain('只读复核执行结果');
+  expect(instruction).toContain('不要调用任何工具');
+  const handoffs = backend.runs()[0].orchestrator!.handoffs.map(h => h.reason);
+  expect(handoffs).toEqual(['plan-written', 'executor-done', 'review-passed', 'concluded']);
+}, 90000);
+
+// 纯问答：规划者回答后声明「已答完」，即使同时更新了清单也不派发执行者。
+it.skipIf(!real)('planner declaring the question answered ends the task without an executor round', async () => {
+  const { root, backend, requests } = await harness((model, turnStart) => {
+    if (model === 'model-a' && turnStart) return { deltas: [text('ANSWER: about 20-30%.'), planCall('n1', 'notes only'), { role: 'assistant', tool_calls: [{ index: 1, id: 'a1', type: 'function', function: { name: 'desktop_answer_complete', arguments: '{}' } }] }], finish: 'tool_calls' };
+    return { deltas: [text('EXECUTED')], finish: 'stop' };
+  });
+  const r = await backend.connect({ cwd: root, permission: 'fullAccess', trustProject: false, orchestrator: PAIR });
+  await backend.prompt(r.key, '成本上浮多少？', 'followUp');
+  await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'), { timeout: 60000 });
+  expect(requests.map(x => x.model)).toEqual(['model-a', 'model-a']); // 第二次是工具结果回合（执行工具后继续），不是执行者
+  expect(requests.every(x => x.model !== 'model-b')).toBe(true);
+  expect(backend.runs()[0].orchestrator!.handoffs.map(h => h.reason)).toEqual(['answered']);
+}, 90000);
+
 it.skipIf(!real)('routes stale project selections to the private pair and blocks an unavailable override', async () => {
   const {backend, project, requests, waitSettled} = await harness(() => ({deltas:[text('ok')],finish:'stop'}));
   const personal = {...PAIR, planner: PAIR.executor};
@@ -170,7 +221,8 @@ it.skipIf(!real)('switches an existing idle session and continues its exact hist
   expect(requests).toHaveLength(1);
   await backend.prompt(active.key,'continue existing work','followUp');
   await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'),{timeout:5000});
-  expect(requests.filter(r=>r.lastRole==='user').map(r=>r.model)).toEqual(['model-b','model-a','model-b','model-a']);
+  // 末尾多一个 model-a：复核通过后的规划者结论回合（R-plan-02：最后一条必须是回答）
+  expect(requests.filter(r=>r.lastRole==='user').map(r=>r.model)).toEqual(['model-b','model-a','model-b','model-a','model-a']);
   expect(requests.every(r=>r.firstUser.includes('original-history-marker'))).toBe(true);
 },15000);
 
@@ -203,24 +255,24 @@ it.skipIf(!real)('orchestrator: A plans → B executes → A reviews (revises) �
   const before = settledCount(run.key);
   await backend.prompt(run.key, '修复折叠侧栏', 'followUp');
   await vi.waitFor(() => expect(backend.runs().find(r => r.key === run.key)?.status).toBe('idle'), { timeout: 30000, interval: 100 });
-  // 等所有阶段跑完：共 6 个 pi 回合（A 规划、B、A 复核1、B、A 复核2 = 5 个推理回合 + 规划回合的工具续轮）
+  // 等所有阶段跑完：A 规划、B、A 复核1、B、A 复核2、A 结论 = 6 个推理回合（+ 规划/复核回合的工具续轮）
   await vi.waitFor(() => expect(backend.runs().find(r => r.key === run.key)?.orchestrator?.phase).toBe('done'), { timeout: 30000, interval: 100 });
   void before; void waitSettled;
 
   // 模型服务收到的回合序列（按回合首请求统计，忽略工具续轮）
   const turns = requests.filter(r => r.lastRole === 'user').map(r => r.model);
-  expect(turns).toEqual(['model-a', 'model-b', 'model-a', 'model-b', 'model-a']);
+  expect(turns).toEqual(['model-a', 'model-b', 'model-a', 'model-b', 'model-a', 'model-a']);
   // 同一会话文件
   expect(backend.runs().find(r => r.key === run.key)!.file).toBe(run.file);
   const task = backend.runs().find(r => r.key === run.key)!.orchestrator!;
   expect(task.phase).toBe('done');
   expect(task.reworks).toBe(1);
   expect(task.planRevision).toBe(2);
-  expect(task.handoffs.map(h => h.reason)).toEqual(['plan-written', 'executor-done', 'plan-revised', 'executor-done', 'plan-unchanged']);
+  expect(task.handoffs.map(h => h.reason)).toEqual(['plan-written', 'executor-done', 'plan-revised', 'executor-done', 'review-passed', 'concluded']);
   const entries = (backend as any).index.history(run.key).entries;
   expect(entries.filter((e: any) => e.type === 'message' && e.message?.role === 'user')).toHaveLength(1);
   const handoffs = entries.filter((e: any) => e.type === 'custom_message' && e.customType === 'desktop-orchestrator-continue');
-  expect(handoffs.map((e: any) => e.details.role)).toEqual(['executor','planner','executor','planner']);
+  expect(handoffs.map((e: any) => e.details.role)).toEqual(['executor','planner','executor','planner','planner']); // 末尾 planner = 结论回合
   expect(handoffs.every((e: any) => e.details.taskId === task.taskId)).toBe(true);
 }, 60000);
 
@@ -288,7 +340,7 @@ it.skipIf(!real)('ignores duplicate settlement while executor is still running',
     expect(backend.runs()[0].status).toBe('running');
   } finally { release(); }
   await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'));
-  expect(requests.filter(r => r.lastRole === 'user').map(r => r.model)).toEqual(['model-a','model-b','model-a']);
+  expect(requests.filter(r => r.lastRole === 'user').map(r => r.model)).toEqual(['model-a','model-b','model-a','model-a']);
 });
 
 it.skipIf(!real)('failed approved handoff restores plan in view and policy file', async () => {
@@ -369,9 +421,9 @@ it.skipIf(!real)('orchestrator: two sessions in parallel never cross models', as
     for (const r of runs) expect(r.orchestrator.taskId.startsWith(key)).toBe(true);
   }
   // 硬断言：按请求体首条用户消息把模型请求归属到会话。会话一走 A→B→A（规划、执行、复核通过）；
-  // 会话二（脚本里 A 的第 2 个规划回合不写清单）只走 A。没有任何 B 请求带着会话二的历史。
+  // 会话一末尾的第二个 model-a 是复核通过后的结论回合；会话二（脚本里 A 的第 2 个规划回合不写清单）只走 A。没有任何 B 请求带着会话二的历史。
   const seqOf = (t: string) => requests.filter(r => r.firstUser.includes(t) && r.lastRole === 'user').map(r => r.model);
-  expect(seqOf('任务一')).toEqual(['model-a', 'model-b', 'model-a']);
+  expect(seqOf('任务一')).toEqual(['model-a', 'model-b', 'model-a', 'model-a']);
   expect(seqOf('任务二')).toEqual(['model-a']);
 }, 60000);
 

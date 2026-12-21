@@ -25,7 +25,7 @@ import { OutputPerformanceTracker } from './output-performance';
 import { AsyncSubagentActivity, type SubagentActivity } from './async-subagent-activity';
 import { subagentAsyncRoot } from './subagent-snapshots';
 import { loadContinuations, recordContinuation, resolveContinuation, saveContinuations } from './session-continuations';
-import { OrchestratorMachine, PLAN_TOOL_NAME } from './orchestrator';
+import { OrchestratorMachine, PLAN_TOOL_NAME, ANSWER_TOOL_NAME } from './orchestrator';
 import { classifySlashInput, type SlashInputDecision } from '../../shared/slash-input';
 import { readEffectiveOrchestratorPair, readProjectOrchestratorPair } from './settings-service';
 import { isOrchestratorPair, ORCHESTRATOR_GUIDANCE, type OrchestratorPair } from '../../shared/orchestrator';
@@ -72,7 +72,7 @@ function isThirdPartyAskNative(req: PiUiRequest): boolean {
   return /\nType your answer:\s*$/i.test(title) || /\n请输入|\n作答/i.test(title);
 }
 
-interface Running { projectOverride?: boolean; pairInvalidated?: boolean; pairStop?: Promise<unknown>; firstPromptSending?: boolean; modelRefreshReady?: boolean; modelRefreshRevision?: number; modelRefreshDone?: number; modelRefreshTask?: Promise<PiModelRefresh>; modelRefreshWork?: ModelRefreshWork; modelRefreshUncertain?: boolean; modelSwitching?: number; recheckTimer?: ReturnType<typeof setTimeout>; stopQueueSnapshot?: QueuedInput[]; settlement?: { token: string; timer: ReturnType<typeof setTimeout> }; activity: number; /** 假 running 自愈用：全部 pi 事件计数与最近事件时刻 */ eventCount: number; lastEventAt: number; verifying?: boolean; promptSequence: number; retryUncertain: boolean; stopUnconfirmed: boolean; retry: RetryGroups; retryReady: boolean; retryEntryId?: string; deferredQueue: QueuedInput[]; stopEpoch: number; policyReady: boolean; client: PiRpcClient; view: PiRun; input: { cwd: string; trustProject: boolean; permission: AccessMode; executionMode?: Exclude<AccessMode, 'plan'>; file: string; origin: string; sidecarOf?: string; systemPrompt?: string; tools?: string[]; model?: string; orchestrator?: OrchestratorPair }; /** Orchestrator 编排：配对、状态机、当前任务与本回合清单工具计数。 */ orchestrator?: { machine: OrchestratorMachine; taskId?: string; planToolCalls: number; dispatching?: boolean; userMode: AccessMode; awaitingRevision?: number; ended?: boolean; turnError?: string }; dialogs: Map<string, { timer?: ReturnType<typeof setTimeout>; method: string; request: PiUiRequest }>; /** 第三方 ask 插件在供题（desktop-ask 未随会话加载）——事件层把其原生问卷桥接成桌面卡片。 */ thirdPartyAsk: boolean; /** 输出速度采样器（当前连接内有效完成调用；launch 新建 → 断开/重连从零，历史不回推）。 */ outputPerformance: OutputPerformanceTracker; /** tool_execution_start 暂存的问卷入参：首个原生 UI 请求到达即消费；校验失败直接 end 时由 end 清理。 */ pendingAskArgs?: { toolCallId: string; questions: AskBridgeQuestion[] }; /** 活动问卷桥：卡片已下发，后续原生请求按 plan 自动应答。 */ askBridge?: AskBridgeState; queueImages: StagedQueueImage[] }
+interface Running { projectOverride?: boolean; pairInvalidated?: boolean; pairStop?: Promise<unknown>; firstPromptSending?: boolean; modelRefreshReady?: boolean; modelRefreshRevision?: number; modelRefreshDone?: number; modelRefreshTask?: Promise<PiModelRefresh>; modelRefreshWork?: ModelRefreshWork; modelRefreshUncertain?: boolean; modelSwitching?: number; recheckTimer?: ReturnType<typeof setTimeout>; stopQueueSnapshot?: QueuedInput[]; settlement?: { token: string; timer: ReturnType<typeof setTimeout> }; activity: number; /** 假 running 自愈用：全部 pi 事件计数与最近事件时刻 */ eventCount: number; lastEventAt: number; verifying?: boolean; promptSequence: number; retryUncertain: boolean; stopUnconfirmed: boolean; retry: RetryGroups; retryReady: boolean; retryEntryId?: string; deferredQueue: QueuedInput[]; stopEpoch: number; policyReady: boolean; client: PiRpcClient; view: PiRun; input: { cwd: string; trustProject: boolean; permission: AccessMode; executionMode?: Exclude<AccessMode, 'plan'>; file: string; origin: string; sidecarOf?: string; systemPrompt?: string; tools?: string[]; model?: string; orchestrator?: OrchestratorPair }; /** Orchestrator 编排：配对、状态机、当前任务与本回合清单工具计数。 */ orchestrator?: { machine: OrchestratorMachine; taskId?: string; planToolCalls: number; answered?: boolean; dispatching?: boolean; userMode: AccessMode; awaitingRevision?: number; ended?: boolean; turnError?: string }; dialogs: Map<string, { timer?: ReturnType<typeof setTimeout>; method: string; request: PiUiRequest }>; /** 第三方 ask 插件在供题（desktop-ask 未随会话加载）——事件层把其原生问卷桥接成桌面卡片。 */ thirdPartyAsk: boolean; /** 输出速度采样器（当前连接内有效完成调用；launch 新建 → 断开/重连从零，历史不回推）。 */ outputPerformance: OutputPerformanceTracker; /** tool_execution_start 暂存的问卷入参：首个原生 UI 请求到达即消费；校验失败直接 end 时由 end 清理。 */ pendingAskArgs?: { toolCallId: string; questions: AskBridgeQuestion[] }; /** 活动问卷桥：卡片已下发，后续原生请求按 plan 自动应答。 */ askBridge?: AskBridgeState; queueImages: StagedQueueImage[] }
 
 function samePair(a: OrchestratorPair, b: OrchestratorPair): boolean {
   return a.reworkLimit === b.reworkLimit && (['planner', 'executor'] as const).every(role =>
@@ -820,7 +820,10 @@ export class PiBackend {
         orch.ended = false;
       }
     }
-    if (event.type === 'tool_execution_end' && event.toolName === PLAN_TOOL_NAME && run.orchestrator && !(event as any).isError) run.orchestrator.planToolCalls += 1;
+    if (event.type === 'tool_execution_end' && run.orchestrator && !(event as any).isError) {
+      if (event.toolName === PLAN_TOOL_NAME) run.orchestrator.planToolCalls += 1;
+      else if (event.toolName === ANSWER_TOOL_NAME) run.orchestrator.answered = true;
+    }
     if (['agent_start', 'message_start', 'auto_retry_start', 'agent_settled'].includes(event.type)) ++run.activity;
     if (event.type === 'agent_start' || event.type === 'agent_settled') this.clearSettlement(run);
     if (event.type === 'agent_settled') run.retryUncertain = false;
@@ -1755,8 +1758,8 @@ export class PiBackend {
       this.emitOrchestrator(run);
       return;
     }
-    const next = o.machine.onSettled(taskId, { planToolCalls: o.planToolCalls });
-    o.planToolCalls = 0;
+    const next = o.machine.onSettled(taskId, { planToolCalls: o.planToolCalls, answered: o.answered });
+    o.planToolCalls = 0; o.answered = false;
     this.emitOrchestrator(run);
     if (!next || ['done', 'blocked', 'cancelled'].includes(next.phase)) {
       run.view.planReady = false;
@@ -1786,6 +1789,7 @@ export class PiBackend {
       if (run.view.status !== 'idle') return;
       const instruction = takeover
         ? `返工次数已用尽（执行者连续 ${before.reworks} 次修订后仍无法满足你的验收标准）。现在由你亲自完成剩余项：先列出未达标项清单，逐项实施并用测试/构建结果取证；全部达标后直接回复结论，不要改写清单。若确有阻塞，说明具体卡点后结束。`
+        : next.phase === 'concluding' ? '执行结果已验收通过。现在给用户写最终结论：直接回答用户最初的问题，给出关键结论与证据；不要输出验收表、复验过程或角色说明，不要调用任何工具。'
         : next.activeRole === 'executor' ? '按计划执行；完成后停下等待复核。' : '只读复核执行结果：需要修订就更新清单，验收通过则直接回复。';
       // reason 取状态机刚记录的交接（避免与状态机的判定逻辑分叉漂移）。
       const handoffReason = before.handoffs.at(-1)?.reason;
