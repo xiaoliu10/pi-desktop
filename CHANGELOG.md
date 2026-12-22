@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- Orphaned subagent workflow scripts are no longer treated as a delivered answer. When a `subagent({ workflow: true })` call failed protocol validation and the model replied by printing only a ```js workflow``` script as plain text (without launching any subagent), Desktop used to accept the turn as finished — even closing an orchestrator task as done. Desktop now intercepts that settlement without executing the printed script, sends one bounded hidden correction asking the model to actually launch subagents, and if the model still prints an orphaned script, surfaces an explicit error stating that no subagents were started and cancels the orchestrator task instead of pretending the work succeeded.
+
+### 中文
+
+- 孤儿 subagent workflow 脚本不再被当作已完成交付。以前当模型调用 `subagent({ workflow: true })` 触发协议校验失败、随后只在回复正文打印一段 ```js workflow``` 代码（并未真正发起任何子代理）并结束回合时，Desktop 会把它当成正常回复收口，甚至把编排任务判为完成。现在 Desktop 会在结算时拦下该回合（绝不执行正文里的脚本），先下发一次有界隐藏纠正要求模型真正发起子代理；若纠正回合仍然只打印脚本，则明确报错提示「子代理未启动、脚本不会被执行」，并取消编排任务，不再假装任务已交付。
+
 ## [0.1.76] - 2026-12-22
 
 ### English

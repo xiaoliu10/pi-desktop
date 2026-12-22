@@ -47,6 +47,33 @@ export default function retryContinuation(pi) {
         details: { taskId, role, planRevision, ...(typeof payload.reason === 'string' ? { reason: payload.reason } : {}) } }, { triggerTurn: true });
     },
   });
+  pi.registerCommand(`${command}-workflow-script`, {
+    description: 'Desktop internal orphan workflow script correction (not a user prompt)',
+    handler: (args, ctx) => {
+      let request;
+      try { request = JSON.parse(args); } catch { throw new Error('Invalid Desktop workflow-script correction'); }
+      if (!live || request.generation !== generation || request.sessionFile !== sessionFile
+        || ctx.sessionManager.getSessionFile() !== sessionFile) throw new Error('Stale Desktop workflow-script correction');
+      if (!ctx.isIdle() || ctx.hasPendingMessages()) throw new Error('Desktop workflow-script correction requires a settled, empty queue');
+      const token = typeof request.token === 'string' ? request.token.trim() : '';
+      const content = typeof request.content === 'string' ? request.content.trim() : '';
+      if (!token || !content) throw new Error('Invalid Desktop workflow-script correction');
+      const last = [...ctx.sessionManager.getBranch()].reverse().find(e => e.type === 'message');
+      const contentBlocks = Array.isArray(last?.message?.content) ? last.message.content : [];
+      if (!last || last.message?.role !== 'assistant' || last.message.stopReason !== 'stop'
+        || contentBlocks.some(b => b && b.type === 'toolCall')) {
+        throw new Error('Desktop workflow-script context changed');
+      }
+      const dedupeKey = `workflow-script:${token}`;
+      if (consumed.has(dedupeKey)) throw new Error('Desktop workflow-script correction already dispatched');
+      consumed.add(dedupeKey);
+      pi.sendMessage({
+        customType: 'desktop-retry-continuation', display: false,
+        content,
+        details: { generation, reason: 'orphan-workflow-script', token },
+      }, { triggerTurn: true });
+    },
+  });
   pi.registerCommand(command, {
     description: 'Desktop internal retry continuation (not a user prompt)',
     handler: (args, ctx) => {

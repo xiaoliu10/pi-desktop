@@ -1138,3 +1138,18 @@
 **状态**：满足（2026-11-11，`backend.ts` stuckScan/verifyStuckRun 双向对账）。
 
 **回归触发**：改 `backend.ts` 的 `stuckScan`/`verifyStuckRun`/`forceSettle`、`STUCK_SILENCE_MS` 语义、pi `get_state` 的 `isStreaming` 语义（现为 `_isAgentRunActive`，覆盖工具执行）。测试：`tests/run-selfheal.test.ts`（假 idle 自愈拉直 + 真空闲不误翻；假 running 方向既有用例保持绿）。
+
+### R-run-02　孤儿 workflow 脚本结算守卫：协议失败后只打印脚本不得当作交付
+
+**需求**：当模型调用 `subagent({ workflow: true })` 触发协议错误（如未在同一条回复附带 ```js workflow``` 围栏块），随后仅把内部 workflow 脚本当作普通回复正文输出（无任何 `toolCall`、`stopReason='stop'`）并收口时，宿主绝不能把这段未执行的脚本当成有效交付（非编排静默回到 idle，或编排被 `onSettled` 推进到 `done`/`concluding`）。Desktop 必须在结算守卫层拦下该回合，**绝不解析或执行正文里的脚本**，仅下发一次隐藏的有界纠正指令（经 `/desktop-retry-<gen>-workflow-script` 扩展桥接，验证 live 上下文与空闲状态），让模型改为真实发起子代理调用；若纠正回合再次出现孤儿脚本（即使未再调 `subagent` 报错），立即升级为明确错误提示（说明子代理未启动且脚本不会被执行），编排任务按取消收口并恢复访问模式。正常带解释的脚本示例、真实 `subagent` 调用、普通 JS 代码块与 `aborted`/停止回合均不得被误拦。
+
+**验收**：
+- 形状判定（`isOrphanWorkflowScriptMessage`）：仅命中「无 `toolCall` + 仅 1 个 `js`/`javascript` 围栏块（带 `workflow` 标签或体内含 `runs.*(...)` 调用）+ 围栏外非空白正文 ≤16 字」；普通 `js`/`ts` 代码块、带完整说明的回复、含 `toolCall` 的消息均返回 false。
+- 首次命中：`agent_settled` 与 `forceSettle` 均幂等拦截，不下发第二次；经 `/desktop-retry-<gen>-workflow-script` 注入 `display:false` 隐藏纠正，不报错卡；编排任务停留在当前 phase，纠正回合正常干活后流水线照常推进。
+- 再次命中（含纠正回合不再调 `subagent` 直接又贴脚本）：不再自动纠正，设置明确错误 `run.view.error`（含「子代理未启动」「不会被执行」），编排任务取消并还原 `userMode`。
+- 扩展桥接校验：拒绝旧 generation、错误 sessionFile、非空闲/有排队、重放 token、末条非 `assistant stop` 或含 `toolCall` 的上下文。
+- 零误拦：本回合无 `subagent` 报错、回复含完整正文说明、`stopReason='aborted'` 或用户主动停止时均不触发。
+
+**状态**：满足（2026-12-22，`src/shared/workflow-script-guard.ts` + `src/main/pi/backend.ts` + `extensions/desktop-policy/retry-continuation.mjs`）。
+
+**回归触发**：改 `workflow-script-guard.ts` 判定规则、`backend.ts` 的 `workflowScriptGuard` / `forceSettle` / `agent_settled` / `advanceOrchestrator`、`retry-continuation.mjs` 的 `-workflow-script` 扩展命令。测试：`tests/workflow-script-guard.test.ts`、`tests/retry-continuation.test.ts`、`tests/pi-backend.test.ts`（孤儿脚本 7 条回归用例）。

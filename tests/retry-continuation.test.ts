@@ -66,6 +66,46 @@ it('settlement command refuses a session switched while awaiting idle', async ()
   const commandCtx = { ...ctx, waitForIdle: async () => { handlers.session_shutdown(); } };
   await expect(commands['desktop-retry-generation-a-settle'].handler(JSON.stringify({ generation: 'generation-a', sessionFile: '/tmp/session.jsonl', token: 'old' }), commandCtx)).rejects.toThrow('could not be confirmed');
 });
+it('workflow-script correction command validates live assistant stop context and dedupes by token', () => {
+  const { pi, commands, ctx, branch, handlers } = setup();
+  // 把最后一条 assistant 改为正常 stop 且无 toolCall（模拟孤儿脚本回合刚收口）。
+  branch[branch.length - 1] = { type: 'message', id: 'orphan', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '```js workflow\nawait runs.all([]);\n```' }] } };
+  // 允许其它扩展附加的 custom_message 出现在后面而不误判上下文变化。
+  branch.push({ type: 'custom_message', id: 'ext-note', customType: 'subagent-note', display: false, content: 'note' });
+  const base = { generation: 'generation-a', sessionFile: '/tmp/session.jsonl', token: 'tok-1', content: '请真正发起子代理调用' };
+  const call = (patch: Record<string, unknown> = {}) =>
+    commands['desktop-retry-generation-a-workflow-script'].handler(JSON.stringify({ ...base, ...patch }), ctx);
+  call();
+  expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+  expect(pi.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+    customType: 'desktop-retry-continuation',
+    display: false,
+    content: '请真正发起子代理调用',
+    details: expect.objectContaining({ generation: 'generation-a', reason: 'orphan-workflow-script', token: 'tok-1' }),
+  }), { triggerTurn: true });
+  // 同一 token 不可重放。
+  expect(() => call()).toThrow('already dispatched');
+  // 校验拒绝：旧代际、错误会话、空 token、空文案、非空闲、有排队、已关停。
+  for (const patch of [{ generation: 'old' }, { sessionFile: '/other' }, { token: '' }, { content: '' }]) {
+    expect(() => call({ token: 'tok-bad', ...patch })).toThrow();
+  }
+  ctx.isIdle = () => false; expect(() => call({ token: 'tok-2' })).toThrow('settled'); ctx.isIdle = () => true;
+  ctx.hasPendingMessages = () => true; expect(() => call({ token: 'tok-3' })).toThrow('queue'); ctx.hasPendingMessages = () => false;
+  // 若最后一条消息带真实 toolCall 或 stopReason≠stop 或已出现新用户消息，必须拒绝。
+  branch.push({ type: 'message', id: 'with-tool', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'toolCall', id: 'c1', name: 'subagent' }] } });
+  expect(() => call({ token: 'tok-4' })).toThrow('context changed');
+  branch.pop();
+  branch.push({ type: 'message', id: 'aborted', message: { role: 'assistant', stopReason: 'aborted', content: [{ type: 'text', text: 'x' }] } });
+  expect(() => call({ token: 'tok-5' })).toThrow('context changed');
+  branch.pop();
+  branch.push({ type: 'message', id: 'user-next', message: { role: 'user', content: '继续' } });
+  expect(() => call({ token: 'tok-6' })).toThrow('context changed');
+  branch.pop();
+  handlers.session_shutdown();
+  expect(() => call({ token: 'tok-7' })).toThrow('Stale');
+  expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+});
+
 it('does not register anything outside a Desktop-owned process', () => {
   vi.stubEnv('PI_DESKTOP_GENERATION', ''); const pi = { registerCommand: vi.fn(), on: vi.fn() };
   retryContinuation(pi); expect(pi.on).not.toHaveBeenCalled(); expect(pi.registerCommand).not.toHaveBeenCalled();

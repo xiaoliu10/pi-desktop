@@ -779,3 +779,149 @@ it('plan mode accepts skill commands but still rejects extension and unknown sla
  await expect(backend.prompt(run.key, '/goal x', 'followUp')).rejects.toThrow('计划模式不运行斜杠命令');
  await expect(backend.prompt(run.key, '/unknown-cmd', 'followUp')).rejects.toThrow('计划模式不运行斜杠命令');
 });
+
+// ── 孤儿 workflow 脚本守卫（2026-12-22 实报）────────────────────────────────
+// 缺陷形态：subagent({workflow:true}) 因「同条回复没有围栏代码块」报错，模型随后只把
+// js workflow 脚本当回复正文打印（无 toolCall、stopReason=stop）回合正常收口。修前宿主
+// 把它当交付：编排任务被 onSettled 判成 done/'no-plan'，且从不纠正。
+const pairFixture = { planner: { provider: 'test', modelId: 'fake-model' }, executor: { provider: 'test', modelId: 'fake-model' }, reworkLimit: 0 };
+const correctionIn = async (request: (m: string, p?: unknown) => Promise<any>) =>
+  ((await request('prompt_log')) as { message: string }[]).filter(e => e.message.includes('-workflow-script'));
+
+it('orphan workflow script triggers one bounded correction instead of being delivered', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pairFixture });
+  await backend.refreshCommands(run.key);
+  await backend.prompt(run.key, '/orphanscript', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  // 修前：没有任何纠正下发，脚本被当最终交付。
+  await vi.waitFor(async () => { expect((await correctionIn(request)).length).toBe(1); }, { timeout: 8000 });
+  // 纠正指令必须是隐藏注入（display:false 由扩展负责），内容指向真实发起子代理。
+  const payload = JSON.parse((await correctionIn(request))[0].message.split(' ').slice(1).join(' '));
+  expect(payload.content).toContain('没有发起任何子代理工具调用');
+  // 首次出现不得直接报错（先给一次有界纠正机会）。
+  expect(backend.runs()[0].error).toBeUndefined();
+  // 纠正回合真正写计划后，状态机照常推进——证明守卫只是拦下这一回合，没有卡死流水线。
+  await vi.waitFor(async () => {
+    const task = internals.orchestrator.machine.task(internals.orchestrator.taskId);
+    expect(task?.phase).toBe('executing');
+  }, { timeout: 8000 });
+}, 20_000);
+
+it('repeated orphan workflow script escalates to an explicit error and cancels the task', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pairFixture });
+  await backend.refreshCommands(run.key);
+  await backend.prompt(run.key, '/orphanscript-always', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  await vi.waitFor(async () => { expect(backend.runs()[0].error).toBeTruthy(); }, { timeout: 8000 });
+  const error = backend.runs()[0].error!;
+  expect(error).toContain('子代理未启动');
+  expect(error).toContain('不会被执行');
+  // 只纠正一次：第二次出现必须升级，而不是无限自动续跑。
+  expect((await correctionIn(request)).length).toBe(1);
+  const task = internals.orchestrator.machine.task(internals.orchestrator.taskId);
+  expect(task?.phase).toBe('cancelled');
+}, 20_000);
+
+it('explained script samples and real subagent launches are never flagged', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pairFixture });
+  await backend.refreshCommands(run.key);
+  // 反例 A：子代理报错，但回复带完整说明文字——形状不合格（不是「只贴脚本」）。
+  await backend.prompt(run.key, '/orphanscript-prose', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  await vi.waitFor(async () => {
+    const task = internals.orchestrator.machine.task(internals.orchestrator.taskId);
+    expect(task?.phase).not.toBe('planning');
+  }, { timeout: 8000 });
+  expect((await correctionIn(request))).toEqual([]);
+  expect(backend.runs()[0].error).toBeUndefined();
+  // 反例 B：子代理报错，但最终回复是普通 JS 代码块——不是协议脚本，不得纠正。
+  const plain = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(plain.key);
+  await backend.prompt(plain.key, '/orphanscript-plainjs', 'followUp');
+  const internalsPlain = (backend as any).active.get(plain.key);
+  await vi.waitFor(async () => { expect(internalsPlain.view.status).toBe('idle'); }, { timeout: 8000 });
+  await new Promise(r => setTimeout(r, 300));
+  expect(((await internalsPlain.client.request('prompt_log')) as { message: string }[]).filter(e => e.message.includes('-workflow-script'))).toEqual([]);
+  expect(backend.runs().find(r => r.key === plain.key)!.error).toBeUndefined();
+  // 反例 C：最终回复只贴了脚本，但本回合 subagent 调用成功——没有协议失败，不该纠正。
+  const second = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(second.key);
+  await backend.prompt(second.key, '/orphanscript-ok', 'followUp');
+  const internals2 = (backend as any).active.get(second.key);
+  const request2 = internals2.client.request.bind(internals2.client);
+  await vi.waitFor(async () => { expect(internals2.view.status).toBe('idle'); }, { timeout: 8000 });
+  await new Promise(r => setTimeout(r, 300));
+  expect(((await request2('prompt_log')) as { message: string }[]).filter(e => e.message.includes('-workflow-script'))).toEqual([]);
+  expect(backend.runs().find(r => r.key === second.key)!.error).toBeUndefined();
+}, 20_000);
+
+it('non-orchestrator run escalates when correction turn prints orphan script again even without a second subagent error', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(run.key);
+  await backend.prompt(run.key, '/orphanscript-always-notool', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  await vi.waitFor(async () => { expect(backend.runs()[0].error).toBeTruthy(); }, { timeout: 8000 });
+  expect(backend.runs()[0].error).toContain('子代理未启动');
+  expect((await correctionIn(request)).length).toBe(1);
+}, 20_000);
+
+it('rejected workflow-script correction command fails closed with an error card and cancels the task', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pairFixture });
+  await backend.refreshCommands(run.key);
+  const internals = (backend as any).active.get(run.key);
+  const realRequest = internals.client.request.bind(internals.client);
+  internals.client.request = async (method: string, params?: any, timeout?: number) => {
+    if (method === 'prompt' && typeof params?.message === 'string' && params.message.includes('-workflow-script')) {
+      throw new Error('Desktop workflow-script context changed');
+    }
+    return realRequest(method, params, timeout);
+  };
+  await backend.prompt(run.key, '/orphanscript', 'followUp');
+  await vi.waitFor(async () => {
+    const error = backend.runs()[0].error;
+    expect(error).toContain('子代理未启动');
+    expect(error).toContain('自动纠正失败');
+    expect(error).toContain('Desktop workflow-script context changed');
+  }, { timeout: 8000 });
+  const task = internals.orchestrator.machine.task(internals.orchestrator.taskId);
+  expect(task?.phase).toBe('cancelled');
+  expect(backend.runs()[0].planReady).toBe(false);
+}, 20_000);
+
+it('aborted turn with workflow script text is never auto-corrected', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(run.key);
+  await backend.prompt(run.key, '/orphanscript-aborted', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  await vi.waitFor(async () => { expect(internals.view.status).toBe('idle'); }, { timeout: 8000 });
+  await new Promise(r => setTimeout(r, 300));
+  expect(await correctionIn(request)).toEqual([]);
+  expect(backend.runs()[0].error).toBeUndefined();
+}, 20_000);
+
+it('orphan workflow script guard also intercepts on forceSettle when agent_settled is dropped', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pairFixture });
+  await backend.refreshCommands(run.key);
+  await backend.prompt(run.key, '/orphanscript-nosettle', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  // agent_settled 丢失时走 agent_end → verifyStuckRun → forceSettle，同样必须拦截并只纠正一次。
+  await vi.waitFor(async () => { expect((await correctionIn(request)).length).toBe(1); }, { timeout: 8000 });
+  await vi.waitFor(async () => {
+    const task = internals.orchestrator.machine.task(internals.orchestrator.taskId);
+    expect(task?.phase).toBe('executing');
+  }, { timeout: 8000 });
+  expect(backend.runs()[0].error).toBeUndefined();
+}, 20_000);

@@ -23,6 +23,7 @@ function finishAsk() {
 }
 let promptLog = [];
 let commandFetches = 0;
+let orphanMode = null; // 'once' | 'always'：孤儿 workflow 脚本场景是否让纠正回合再次出现同一形态
 let model = { provider: 'global', id: 'fake-model' };
 let policySent = false;
 let streaming = false;
@@ -86,9 +87,87 @@ function handle(r) {
     setTimeout(()=>send({type:'agent_settled'}), 30);
     return;
   }
+  // 孤儿 workflow 脚本场景：subagent 工具报错 → 下一条 assistant 只打印 js workflow 代码块
+  // （无任何 toolCall）→ 正常 stop 收口。复现 2026-12-22 实报：模型把内部协议脚本当交付。
+  // 'always' 用于验证纠正回合再次出现同一形态时必须升级报错，而不是无限自动纠正。
+  const emitOrphanScript = (done, opts = {}) => {
+    streaming = true;
+    send({type:'agent_start'});
+    if (!opts.skipSubagentError) {
+      send({type:'tool_execution_start',toolName:'subagent',toolCallId:'sub-orphan',args:{workflow:'true'}});
+      send({type:'tool_execution_end',toolName:'subagent',toolCallId:'sub-orphan',isError:true,result:{content:[{type:'text',text:'workflow: true needs one fenced block in the same reply as the tool call, opened with the exact line "```js workflow" and closed with "```"; found 0. Or write the script to a file and pass its path, such as workflow: "./script.js".'}]}});
+    }
+    send({type:'message_end',message:{role:'assistant',stopReason:opts.stopReason || 'stop',content:[{type:'text',text:'```js workflow\nconst results = await runs.all([\n  { key: "p1-final-review", label: "复核", agent: "code-reviewer", task: "只读审查" },\n]);\nreturn results;\n```'}]}});
+    send({type:'agent_end',messages:[]});
+    if (opts.dropSettled) {
+      streaming = false;
+      done();
+      return;
+    }
+    setTimeout(()=>{ streaming = false; send({type:'agent_settled'}); done(); }, 30);
+  };
+  if(r.message === '/orphanscript' || r.message === '/orphanscript-always'
+    || r.message === '/orphanscript-always-notool' || r.message === '/orphanscript-aborted'
+    || r.message === '/orphanscript-nosettle') {
+    ok({});
+    orphanMode = r.message === '/orphanscript-always' ? 'always'
+      : r.message === '/orphanscript-always-notool' ? 'always-no-tool' : 'once';
+    emitOrphanScript(()=>{}, {
+      stopReason: r.message === '/orphanscript-aborted' ? 'aborted' : 'stop',
+      dropSettled: r.message === '/orphanscript-nosettle',
+    });
+    return;
+  }
+  // 误报反例 A：脚本块之外还有完整说明文字（形状不合格），即使本回合子代理报过错。
+  if(r.message === '/orphanscript-prose') {
+    ok({});
+    send({type:'agent_start'});
+    send({type:'tool_execution_end',toolName:'subagent',toolCallId:'sub-orphan',isError:true,result:{content:[{type:'text',text:'workflow: true needs one fenced block; found 0.'}]}});
+    send({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'这个任务的调研结论是：守卫逻辑应当放在宿主侧，因为它掌握完整的事件流与编排状态机；放在插件里只能看到单次调用，无法判断回合是否已经交付。下面是我建议的实现片段，供你参考改法：\n\n```js workflow\nconst r = await runs.all([]);\nreturn r;\n```\n\n如果你同意这个方向，我就按它开 PR，并把回归测试一起补上。'}]}});
+    send({type:'agent_end',messages:[]});
+    setTimeout(()=>send({type:'agent_settled'}), 30);
+    return;
+  }
+  // 误报反例：子代理报错，但最终回复是普通 JS 代码块（无 workflow 标签 / runs.* 调用）——不是协议脚本。
+  if(r.message === '/orphanscript-plainjs') {
+    ok({});
+    send({type:'agent_start'});
+    send({type:'tool_execution_end',toolName:'subagent',toolCallId:'sub-err',isError:true,result:{content:[{type:'text',text:'agent unavailable'}]}});
+    send({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'```js\nexport const answer = 42;\n```'}]}});
+    send({type:'agent_end',messages:[]});
+    setTimeout(()=>send({type:'agent_settled'}), 30);
+    return;
+  }
+  // 误报反例 B：本回合子代理调用成功，最终回复只贴脚本（没有协议失败，不该纠正）。
+  if(r.message === '/orphanscript-ok') {
+    ok({});
+    send({type:'agent_start'});
+    send({type:'tool_execution_start',toolName:'subagent',toolCallId:'sub-ok',args:{agent:'code-reviewer'}});
+    send({type:'tool_execution_end',toolName:'subagent',toolCallId:'sub-ok',result:{content:[{type:'text',text:'started'}]}});
+    send({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'```js workflow\nconst r = await runs.all([]);\nreturn r;\n```'}]}});
+    send({type:'agent_end',messages:[]});
+    setTimeout(()=>send({type:'agent_settled'}), 30);
+    return;
+  }
   // 编排 handoff 消息按角色分流：执行者回合丢失 agent_settled（假 running，等 forceSettle
   // 自愈推进状态机）；规划者复核/结论回合正常结算，让 forceSettle 后流水线能自己跑完。
   if(r.message.startsWith('/desktop-retry-')) {
+    // 孤儿脚本纠正命令：'always' 场景下纠正回合再次打印脚本（验证升级报错），
+    // 其余场景视为纠正成功（普通结算，不再出现孤儿形态）。
+    if(r.message.includes('-workflow-script')) {
+      ok({});
+      if(orphanMode === 'always') { emitOrphanScript(()=>{}); return; }
+      if(orphanMode === 'always-no-tool') { emitOrphanScript(()=>{}, { skipSubagentError: true }); return; }
+      // 纠正成功：规划者改为真正干活（写出计划清单），状态机应正常推进到 executing。
+      streaming = true;
+      send({type:'agent_start'});
+      send({type:'tool_execution_start',toolName:'desktop_update_plan',toolCallId:'plan-corrected',args:{plan:[{step:'实际派发子代理',status:'in_progress'}]}});
+      send({type:'tool_execution_end',toolName:'desktop_update_plan',toolCallId:'plan-corrected',result:{}});
+      send({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'已改为实际发起子代理调用。'}]}});
+      send({type:'agent_end',messages:[]});
+      setTimeout(()=>{ streaming = false; send({type:'agent_settled'}); }, 30);
+      return;
+    }
     ok({});
     const isExecutor = r.message.includes('"role":"executor"');
     if(isExecutor) { streaming=true; send({type:'agent_start'}); return; }
