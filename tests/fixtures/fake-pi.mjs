@@ -23,7 +23,8 @@ function finishAsk() {
 }
 let promptLog = [];
 let commandFetches = 0;
-let orphanMode = null; // 'once' | 'always'：孤儿 workflow 脚本场景是否让纠正回合再次出现同一形态
+let orphanMode = null; // 'once' | 'always' | 'always-no-tool' | 'reject' | 'stall' | 'delay'
+let correctionSettled = false; // 'delay' 场景：纠正成功回合是否已结算（自动化两步回归的时序闸）
 let model = { provider: 'global', id: 'fake-model' };
 let policySent = false;
 let streaming = false;
@@ -108,17 +109,46 @@ function handle(r) {
   };
   if(r.message === '/orphanscript' || r.message === '/orphanscript-always'
     || r.message === '/orphanscript-always-notool' || r.message === '/orphanscript-aborted'
-    || r.message === '/orphanscript-nosettle') {
+    || r.message === '/orphanscript-nosettle' || r.message === '/orphanscript-stall'
+    || r.message === '/orphanscript-length' || r.message === '/orphanscript-reject'
+    || r.message.includes('ORPHAN-SCRIPT-CASE') || r.message.includes('ORPHAN-REJECT-CASE')) {
     ok({});
     orphanMode = r.message === '/orphanscript-always' ? 'always'
-      : r.message === '/orphanscript-always-notool' ? 'always-no-tool' : 'once';
+      : r.message === '/orphanscript-always-notool' ? 'always-no-tool'
+      : (r.message.includes('ORPHAN-REJECT-CASE') || r.message === '/orphanscript-reject') ? 'reject'
+      : r.message === '/orphanscript-stall' ? 'stall' : 'once';
+    // 'delay'：纠正成功回合延迟 500ms 才结算——两步自动化回归用它区分
+    // 「纠正结算前就放行第二步」（修前缺陷）与「等纠正收口再推进」（修复后）。
+    if(r.message.includes('ORPHAN-SCRIPT-CASE')) orphanMode = 'delay';
     emitOrphanScript(()=>{}, {
-      stopReason: r.message === '/orphanscript-aborted' ? 'aborted' : 'stop',
+      stopReason: r.message === '/orphanscript-aborted' ? 'aborted'
+        : r.message === '/orphanscript-length' ? 'length' : 'stop',
       dropSettled: r.message === '/orphanscript-nosettle',
     });
     return;
   }
+  // 误报反例 C：本回合 subagent 先失败后成功，最终回复是干净正文——不得纠正。
+  if(r.message === '/orphanscript-recovered') {
+    ok({});
+    send({type:'agent_start'});
+    send({type:'tool_execution_end',toolName:'subagent',toolCallId:'sub-fail',isError:true,result:{content:[{type:'text',text:'agent unavailable'}]}});
+    send({type:'tool_execution_start',toolName:'subagent',toolCallId:'sub-retry',args:{agent:'code-reviewer'}});
+    send({type:'tool_execution_end',toolName:'subagent',toolCallId:'sub-retry',result:{content:[{type:'text',text:'ok'}]}});
+    send({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'重试后子代理已成功完成，结论如下。'}]}});
+    send({type:'agent_end',messages:[]});
+    setTimeout(()=>send({type:'agent_settled'}), 30);
+    return;
+  }
   // 误报反例 A：脚本块之外还有完整说明文字（形状不合格），即使本回合子代理报过错。
+  // 两步自动化回归的第二步：纠正未结算就被放行 = 修前缺陷，本回合必须显式失败。
+  if(r.message.includes('总结') && orphanMode === 'delay' && !correctionSettled) {
+    ok({});
+    send({type:'agent_start'});
+    send({type:'message_end',message:{role:'assistant',stopReason:'error',errorMessage:'STEP2-EARLY: 第二步在纠正收口前被放行'}});
+    send({type:'agent_end',messages:[]});
+    setTimeout(()=>send({type:'agent_settled'}), 30);
+    return;
+  }
   if(r.message === '/orphanscript-prose') {
     ok({});
     send({type:'agent_start'});
@@ -155,7 +185,28 @@ function handle(r) {
     // 孤儿脚本纠正命令：'always' 场景下纠正回合再次打印脚本（验证升级报错），
     // 其余场景视为纠正成功（普通结算，不再出现孤儿形态）。
     if(r.message.includes('-workflow-script')) {
+      // 'reject'：模拟真实 pi 的命令拒绝契约（core/agent-session.js:1878-1894）——handler 抛错
+      // 时发 extension_error 事件，RPC 仍以 handled 成功返回，backend 的 catch 不触发。
+      if(orphanMode === 'reject') {
+        const gen = (/^\/desktop-retry-([^\s/]+)-workflow-script /.exec(r.message) || [])[1] || 'g';
+        send({type:'extension_error',extensionPath:'command:desktop-retry-'+gen+'-workflow-script',event:'command',error:'Desktop workflow-script context changed'});
+        return ok({disposition:'handled'});
+      }
       ok({});
+      if(orphanMode === 'stall') return; // 纠正命令被吞：回合永不开始（超时哨兵必须兜底）
+      if(orphanMode === 'delay') {
+        // 延迟结算的成功纠正回合：用于两步自动化回归的时序判定。
+        setTimeout(()=>{
+          streaming = true;
+          send({type:'agent_start'});
+          send({type:'tool_execution_start',toolName:'desktop_update_plan',toolCallId:'plan-corrected',args:{plan:[{step:'实际派发子代理',status:'in_progress'}]}});
+          send({type:'tool_execution_end',toolName:'desktop_update_plan',toolCallId:'plan-corrected',result:{}});
+          send({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'已改为实际发起子代理调用。'}]}});
+          send({type:'agent_end',messages:[]});
+          setTimeout(()=>{ streaming = false; correctionSettled = true; send({type:'agent_settled'}); }, 30);
+        }, 500);
+        return;
+      }
       if(orphanMode === 'always') { emitOrphanScript(()=>{}); return; }
       if(orphanMode === 'always-no-tool') { emitOrphanScript(()=>{}, { skipSubagentError: true }); return; }
       // 纠正成功：规划者改为真正干活（写出计划清单），状态机应正常推进到 executing。

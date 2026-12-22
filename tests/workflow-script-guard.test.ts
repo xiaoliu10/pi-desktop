@@ -13,6 +13,18 @@ describe('isOrphanWorkflowScriptMessage', () => {
     expect(isOrphanWorkflowScriptMessage(text('```javascript\nawait runs.all([]);\n```'))).toBe(true);
     expect(isOrphanWorkflowScriptMessage(text('```javascript workflow\nreturn 1;\n```'))).toBe(true);
   });
+  it('does not mistake member calls like foo.runs.bar( for the runs.* protocol anchor', () => {
+    // F-3：\bruns\. 在成员访问后仍命中。协议特征只认未被属性链限定的 runs.* 调用。
+    expect(isOrphanWorkflowScriptMessage(text('```js\nfoo.runs.bar(1);\n```'))).toBe(false);
+    expect(isOrphanWorkflowScriptMessage(text('```js\nconst x = obj.runs.all();\n```'))).toBe(false);
+    expect(isOrphanWorkflowScriptMessage(text('```js\nthis.runs.bar();\n```'))).toBe(false);
+    expect(isOrphanWorkflowScriptMessage(text('```js\nruns.all([]);\n```'))).toBe(true);
+    expect(isOrphanWorkflowScriptMessage(text('```js\nawait runs.all([]);\n```'))).toBe(true);
+  });
+  it('documents the multi-fence boundary: two js workflow blocks are not detected (known limit)', () => {
+    // F-2 已知边界（R-run-02 记录）：多围栏回复不判孤儿，宁可漏也不误拦正常「脚本+示例」回答。
+    expect(isOrphanWorkflowScriptMessage(text(SCRIPT + '\n' + SCRIPT))).toBe(false);
+  });
   it('leaves real work untouched: tool calls, prose answers, plain js snippets, other fences', () => {
     expect(isOrphanWorkflowScriptMessage({ role: 'assistant', stopReason: 'stop', content: [{ type: 'toolCall', id: 'c1', name: 'subagent' }, { type: 'text', text: SCRIPT }] })).toBe(false);
     expect(isOrphanWorkflowScriptMessage(text('结论如下：守卫已生效。\n\n' + SCRIPT + '\n\n以上脚本仅供你参考改法。'))).toBe(false);

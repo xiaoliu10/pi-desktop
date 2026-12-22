@@ -186,6 +186,9 @@ export class AutomationService {
   // 匹配会抢走持锁 run 的事件（状态互串、结算丢失）。
   const run=this.lockedRun.get(key)??this.data.runs.find(r=>r.sessionKey===key&&(live(r)||r.status==='stopped'));if(!run)return;
   if(event.type==='run'&&event.run.status==='stopping'&&live(run)){run.status='stopped';run.endedAt=this.now();this.sweepPendingDeletes();this.persist();}
+  // 宿主层错误（如孤儿脚本纠正失败）经 run 事件先于合成结算到达：武装中的步骤据此以真实
+  // 原因失败，而不是被随后的 agent_settled 判成成功（#249 失败传导）。
+  if(event.type==='run'&&event.run.error&&this.stepGuard.get(key)?.armed)this.stepErrors.set(key,event.run.error);
   if(run.status==='stopped'){if(event.type==='rpc'&&event.event.type==='agent_settled')setTimeout(()=>this.waiters.get(key)?.reject(Error('用户停止')),0);return;}
   if(event.type==='ui'&&['confirm','input','select','editor'].includes(event.request.method)){run.status='waiting';this.persist();}
   if(event.type==='rpc'){

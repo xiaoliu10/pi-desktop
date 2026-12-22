@@ -75,7 +75,8 @@ export function isOrphanWorkflowScriptMessage(message: unknown): boolean {
   const { body, isWorkflowTag } = jsFences[0]!;
   if (!body.trim()) return false;
   // 必须是 pi-subagents 协议特征：显式 `workflow` 围栏标签，或正文调用 `runs.*(...)`；
+  // 负向断言排除属性链成员访问（foo.runs.bar / obj.runs.all），只认裸 runs.* 调用，
   // 避免把普通 ```js``` 代码回答误判成 workflow 脚本。
-  if (!isWorkflowTag && !/\bruns\.\w+\s*\(/.test(body)) return false;
+  if (!isWorkflowTag && !/(?<![\w.$])runs\.\w+\s*\(/.test(body)) return false;
   return residual.replace(/\s/g, '').length <= RESIDUAL_TEXT_LIMIT;
 }
