@@ -23,6 +23,28 @@ export const ORPHAN_WORKFLOW_SCRIPT_CORRECTION =
 const RESIDUAL_TEXT_LIMIT = 16;
 
 interface Block { type?: string; text?: unknown }
+
+/** 把工具结果里能拿到的文本拼出来（string / content[] / {content} 三种形态都兼容）。 */
+function toolResultText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(toolResultText).join(' ');
+  if (value && typeof value === 'object') {
+    const o = value as Record<string, unknown>;
+    if (typeof o.text === 'string') return o.text;
+    if (Array.isArray(o.content)) return o.content.map(toolResultText).join(' ');
+  }
+  return '';
+}
+
+/**
+ * 只有「workflow 协议没跟上调用」才配触发纠正。匹配 pi-subagents 协议报错的实际文案
+ * （reply-workflow-script.ts）：```js workflow 约定、workflow: true 用法或 fenced block 校验。
+ * 超时（execution timed out）、agent 不可用等运行失败不是协议问题，模型改不改由它自己决定，
+ * 宿主不插手——否则会把正常的子代理失败也拖进纠正回合。
+ */
+export function isWorkflowProtocolFailure(result: unknown): boolean {
+  return /```js workflow|workflow: true|fenced block in this reply/.test(toolResultText(result));
+}
 interface JsFence { body: string; isWorkflowTag: boolean }
 
 /** 逐行扫描围栏：返回 { jsFences, residual }，jsFences 是 js/javascript 围栏块，

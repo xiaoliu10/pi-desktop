@@ -106,15 +106,6 @@ it('workflow-script correction command validates live assistant stop context and
   expect(pi.sendMessage).toHaveBeenCalledTimes(1);
 });
 
-it('workflow-script correction accepts a length-truncated orphan turn like a clean stop', () => {
-  // F-4：截断回合同样没有交付；扩展校验必须与 backend 的 stop|length 判定一致。
-  const { pi, commands, ctx, branch } = setup();
-  branch[branch.length - 1] = { type: 'message', id: 'orphan-cut', message: { role: 'assistant', stopReason: 'length', content: [{ type: 'text', text: '```js workflow\nconst results = await runs.all([\n  { key: "p1", label: "复核" },\n' }] } };
-  commands['desktop-retry-generation-a-workflow-script'].handler(JSON.stringify({ generation: 'generation-a', sessionFile: '/tmp/session.jsonl', token: 'tok-len', content: '纠正' }), ctx);
-  expect(pi.sendMessage).toHaveBeenCalledTimes(1);
-  expect(pi.sendMessage.mock.calls[0][0].details.token).toBe('tok-len');
-});
-
 it('does not register anything outside a Desktop-owned process', () => {
   vi.stubEnv('PI_DESKTOP_GENERATION', ''); const pi = { registerCommand: vi.fn(), on: vi.fn() };
   retryContinuation(pi); expect(pi.on).not.toHaveBeenCalled(); expect(pi.registerCommand).not.toHaveBeenCalled();

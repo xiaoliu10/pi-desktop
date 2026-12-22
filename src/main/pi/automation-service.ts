@@ -36,9 +36,11 @@ export class AutomationService {
  private waiters=new Map<string,{resolve:()=>void;reject:(error:Error)=>void}>();
  private closed=false;
  private stepErrors=new Map<string,string>();
+ /** 每会话 agent_start 计数：结算归属用——武装之后没有新回合的迟到结算不得替本步骤收尾。 */
+ private turnStarts=new Map<string,number>();
  /** 步骤结算武装：复用会话排队投递时，只有本步骤 prompt 的 user message_start 出现后才认
   *  agent_settled——用户自己回合的 settle 不得误结算（#79 的 settle 边界错位由此闭环）。 */
- private stepGuard=new Map<string,{text:string;armed:boolean}>();
+ private stepGuard=new Map<string,{text:string;armed:boolean;/** 结算归属基线：武装时刻的回合数与 run 错误——迟到结算/历史错误重放以此判定。 */turnBaseline:number;errorBaseline?:string}>();
  /** 会话锁：reuse 模式多个 run 投进同一会话时串行投递（waiter/stepGuard 每会话单槽，
   *  并发投递会互相覆盖结算目标；旧实现为互斥直接新建隔离会话，实测一个任务两份执行、
   *  一个接原会话一个开独立会话——2026-10-23 用户反馈）。lockedRun 让事件归因保持
@@ -165,14 +167,17 @@ export class AutomationService {
     // 结算武装：fresh 会话所有回合都属于本 run → 立即 armed；复用会话只有确认本步骤 prompt
     // 已开始（采样到干净 idle 直发 / disposition=started / 见到该文本的 user message_start）
     // 才认 agent_settled——排队期间用户自己回合的 settle 不得误结算本步骤（双执行温床）。
-    const guard={text,armed:!reused};
-    if(reused){const view=backend.runs().find(r=>r.key===key);guard.armed=!view||view.status==='idle'&&!view.pending&&!view.queue?.length;}
+    const view=backend.runs().find(r=>r.key===key);
+    // 结算/错误归属基线：武装时刻已存在的回合数与 run 错误都记入基线——之后「没有新回合的
+    // 迟到结算」与「与基线相同的历史错误重放」都不得作用于本步骤（2026-12-22 复核实证）。
+    const guard={text,armed:!reused,turnBaseline:this.turnStarts.get(key)??0,errorBaseline:view?.error};
+    if(reused){guard.armed=!view||view.status==='idle'&&!view.pending&&!view.queue?.length;}
     this.stepGuard.set(key,guard);this.waiters.set(key,{resolve,reject});
     try{
      const disposition=await backend.prompt(key,text,'followUp');
-     if(disposition==='started')guard.armed=true;else if(disposition==='queued')guard.armed=false;
+     if(disposition==='started'){guard.armed=true;guard.errorBaseline=backend.runs().find(r=>r.key===key)?.error;}else if(disposition==='queued')guard.armed=false;
      await settled;
-    }finally{this.waiters.delete(key);this.stepErrors.delete(key);this.stepGuard.delete(key);}
+    }finally{this.waiters.delete(key);this.stepErrors.delete(key);this.stepGuard.delete(key);this.turnStarts.delete(key);}
     if(!live(run))break;run.steps[i].status='succeeded';
    }
    if(live(run))run.status='succeeded';
@@ -188,7 +193,10 @@ export class AutomationService {
   if(event.type==='run'&&event.run.status==='stopping'&&live(run)){run.status='stopped';run.endedAt=this.now();this.sweepPendingDeletes();this.persist();}
   // 宿主层错误（如孤儿脚本纠正失败）经 run 事件先于合成结算到达：武装中的步骤据此以真实
   // 原因失败，而不是被随后的 agent_settled 判成成功（#249 失败传导）。
-  if(event.type==='run'&&event.run.error&&this.stepGuard.get(key)?.armed)this.stepErrors.set(key,event.run.error);
+  if(event.type==='rpc'&&event.event.type==='agent_start')this.turnStarts.set(key,(this.turnStarts.get(key)??0)+1);
+  // run 错误归属：只认与武装时基线不同的新错误。backend 会反复重放 run 视图（view.error
+  // 可能仍是旧错误），历史错误不得让当前步骤失败。
+  if(event.type==='run'&&event.run.error&&this.stepGuard.get(key)?.armed&&event.run.error!==this.stepGuard.get(key)?.errorBaseline)this.stepErrors.set(key,event.run.error);
   if(run.status==='stopped'){if(event.type==='rpc'&&event.event.type==='agent_settled')setTimeout(()=>this.waiters.get(key)?.reject(Error('用户停止')),0);return;}
   if(event.type==='ui'&&['confirm','input','select','editor'].includes(event.request.method)){run.status='waiting';this.persist();}
   if(event.type==='rpc'){
@@ -204,12 +212,18 @@ export class AutomationService {
     const stillQueued=['steering','followUp'].some(k=>Array.isArray((event.event as any)[k])&&(event.event as any)[k].some((it:any)=>String(typeof it==='string'?it:it?.text??it?.message??'')===guard.text));
     if(!stillQueued){setTimeout(()=>this.waiters.get(key)?.reject(Error('排队中的自动化步骤已被移除')),0);this.stepGuard.delete(key);}
    }
-   if(event.event.type==='message_start'&&m?.role==='user'){const guard=this.stepGuard.get(key);if(guard&&!guard.armed){const text=typeof m.content==='string'?m.content:Array.isArray(m.content)?m.content.find((c:{type?:string;text?:string})=>c?.type==='text')?.text:undefined;if(text===guard.text){guard.armed=true;this.stepErrors.delete(key);}}}
+   if(event.event.type==='message_start'&&m?.role==='user'){const guard=this.stepGuard.get(key);if(guard&&!guard.armed){const text=typeof m.content==='string'?m.content:Array.isArray(m.content)?m.content.find((c:{type?:string;text?:string})=>c?.type==='text')?.text:undefined;if(text===guard.text){guard.armed=true;this.stepErrors.delete(key);guard.errorBaseline=this.backend().runs().find(r=>r.key===key)?.error;}}}
    if(event.event.type==='message_end'&&m?.role==='assistant'){
     if(['error','aborted'].includes(m.stopReason))this.stepErrors.set(key,m.errorMessage||'模型执行失败或已停止');
     else this.stepErrors.delete(key);
    }
-   if(event.event.type==='agent_settled'){const guard=this.stepGuard.get(key);if(guard&&!guard.armed)return;const error=this.stepErrors.get(key);if(error)this.waiters.get(key)?.reject(Error(error));else this.waiters.get(key)?.resolve();}
+   if(event.event.type==='agent_settled'){
+    const guard=this.stepGuard.get(key);if(!guard||!guard.armed)return;
+    // 结算归属：真实结算（无 source）必须对上武装之后新开过的回合——上一步纠正回合的迟到
+    // 结算若先到，会把正在等待的下一步误判完成（#249 复核实证）。宿主合成信号
+    // （desktop-force-settle / desktop-workflow-script-fail）由 backend 保证恰好一次，直接可信。
+    if(!event.event.source&&(this.turnStarts.get(key)??0)<=(guard.turnBaseline??0))return;
+    const error=this.stepErrors.get(key);if(error)this.waiters.get(key)?.reject(Error(error));else this.waiters.get(key)?.resolve();}
   }
   if(event.type==='closed'||event.type==='run'&&event.run.status==='error')this.waiters.get(key)?.reject(Error('pi 运行进程已退出'));
  }

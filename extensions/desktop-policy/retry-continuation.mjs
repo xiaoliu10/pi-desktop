@@ -60,8 +60,8 @@ export default function retryContinuation(pi) {
       if (!token || !content) throw new Error('Invalid Desktop workflow-script correction');
       const last = [...ctx.sessionManager.getBranch()].reverse().find(e => e.type === 'message');
       const contentBlocks = Array.isArray(last?.message?.content) ? last.message.content : [];
-      // stop|length 都算收口：length（截断）回合同样没有交付，与 backend 判定保持一致。
-      if (!last || last.message?.role !== 'assistant' || !['stop', 'length'].includes(last.message.stopReason)
+      // 只认正常收口的回合：error/aborted/length 交给既有中止与重试语义，守卫不插手。
+      if (!last || last.message?.role !== 'assistant' || last.message.stopReason !== 'stop'
         || contentBlocks.some(b => b && b.type === 'toolCall')) {
         throw new Error('Desktop workflow-script context changed');
       }

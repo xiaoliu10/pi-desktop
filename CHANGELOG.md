@@ -8,12 +8,12 @@ README 只保留最近版本摘要；本文件为完整记录。
 ### English
 
 - Orphaned subagent workflow scripts are no longer treated as a delivered answer. When a `subagent({ workflow: true })` call failed protocol validation and the model replied by printing only a ```js workflow``` script as plain text (without launching any subagent), Desktop used to accept the turn as finished — even closing an orchestrator task as done. Desktop now intercepts that settlement without executing the printed script, sends one bounded hidden correction asking the model to actually launch subagents, and if the model still prints an orphaned script, surfaces an explicit error stating that no subagents were started and cancels the orchestrator task instead of pretending the work succeeded.
-- Scheduled tasks and workflows no longer run ahead of that correction. The intercepted turn used to broadcast "finished" while the correction was still in flight, so a multi-step automation jumped to its next step and reported the failed step as successful; the run now stays active until the correction really settles, and if the correction is refused or never starts, the step fails with the actual reason and later steps are not dispatched.
+- Scheduled tasks and workflows no longer run ahead of that correction. The intercepted turn used to broadcast "finished" while the correction was still in flight, so a multi-step automation jumped to its next step and reported the failed step as successful; the run now stays active until the correction really settles, and if the correction is refused or never starts, the step fails with the actual reason and later steps are not dispatched. A settlement left over from the held turn can no longer finish the next queued step, and replayed historical errors no longer fail the step that is currently waiting.
 
 ### 中文
 
 - 孤儿 subagent workflow 脚本不再被当作已完成交付。以前当模型调用 `subagent({ workflow: true })` 触发协议校验失败、随后只在回复正文打印一段 ```js workflow``` 代码（并未真正发起任何子代理）并结束回合时，Desktop 会把它当成正常回复收口，甚至把编排任务判为完成。现在 Desktop 会在结算时拦下该回合（绝不执行正文里的脚本），先下发一次有界隐藏纠正要求模型真正发起子代理；若纠正回合仍然只打印脚本，则明确报错提示「子代理未启动、脚本不会被执行」，并取消编排任务，不再假装任务已交付。
-- 定时任务与工作流不再抢在纠正之前继续。被拦下的回合一度会在纠正还没返回时就广播「已完成」，导致多步骤自动化跳到下一步、并把失败步骤记成成功；现在会话会保持运行直到纠正真正收口，若纠正被拒绝或始终没开始，则该步骤带着真实原因失败，后续步骤不再投递。
+- 定时任务与工作流不再抢在纠正之前继续。被拦下的回合一度会在纠正还没返回时就广播「已完成」，导致多步骤自动化跳到下一步、并把失败步骤记成成功；现在会话会保持运行直到纠正真正收口，若纠正被拒绝或始终没开始，则该步骤带着真实原因失败，后续步骤不再投递。 被扣下回合遗留的迟到结算不再替下一步收尾，重放的历史错误也不会让正在等待的步骤失败。
 
 ## [0.1.76] - 2026-12-22
 

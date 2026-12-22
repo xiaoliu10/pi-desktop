@@ -23,6 +23,7 @@ function finishAsk() {
 }
 let promptLog = [];
 let commandFetches = 0;
+let retryReadySent = false;
 let orphanMode = null; // 'once' | 'always' | 'always-no-tool' | 'reject' | 'stall' | 'delay'
 let correctionSettled = false; // 'delay' 场景：纠正成功回合是否已结算（自动化两步回归的时序闸）
 let model = { provider: 'global', id: 'fake-model' };
@@ -35,7 +36,12 @@ process.stdin.on('data', chunk => { input += chunk; let i; while ((i = input.ind
 function handle(r) {
  const ok = data => send({type:'response',id:r.id,success:true,data});
  switch(r.type) {
- case 'get_state': if(!policySent){ policySent=true; send({type:'extension_ui_request',id:'policy',method:'setStatus',statusKey:'desktop-policy',statusText:'工具权限：逐次确认'}); } return ok({model,sessionFile:file,isStreaming:streaming,thinkingLevel:thinking,isCompacting:false,pendingMessageCount:0});
+ case 'get_state':
+  if(!policySent){ policySent=true; send({type:'extension_ui_request',id:'policy',method:'setStatus',statusKey:'desktop-policy',statusText:'工具权限：逐次确认'}); }
+  // retry-continuation 扩展在 session_start 上报桥就绪（真实行为）：连接期即可见，之后的
+  // 「桥未就绪」场景由测试直接覆盖 run 状态，不再依赖环境变量开关。
+  if(!retryReadySent){ retryReadySent=true; send({type:'extension_ui_request',id:'retry-ready',method:'setStatus',statusKey:'desktop-retry-ready',statusText:process.env.PI_DESKTOP_GENERATION ?? 'g'}); }
+  return ok({model,sessionFile:file,isStreaming:streaming,thinkingLevel:thinking,isCompacting:false,pendingMessageCount:0});
  case 'get_available_models': return ok({models:[{id:'fake-model',provider:'test',name:'Test model',apiKey:'DO NOT EXPOSE'}]});
  case 'get_commands': { // 第 2 次起返回更多命令：验证迟加载自愈（连接后复检 / refreshCommands）。
    commandFetches += 1;
@@ -110,21 +116,46 @@ function handle(r) {
   if(r.message === '/orphanscript' || r.message === '/orphanscript-always'
     || r.message === '/orphanscript-always-notool' || r.message === '/orphanscript-aborted'
     || r.message === '/orphanscript-nosettle' || r.message === '/orphanscript-stall'
-    || r.message === '/orphanscript-length' || r.message === '/orphanscript-reject'
-    || r.message.includes('ORPHAN-SCRIPT-CASE') || r.message.includes('ORPHAN-REJECT-CASE')) {
+    || r.message === '/orphanscript-reject'
+    || r.message.includes('ORPHAN-SCRIPT-CASE') || r.message.includes('ORPHAN-REJECT-CASE')
+    || r.message.includes('ORPHAN-ALWAYS-CASE') || r.message.includes('ORPHAN-FORCE-OK-CASE')
+    || r.message.includes('ORPHAN-FORCE-BAD-CASE')) {
     ok({});
-    orphanMode = r.message === '/orphanscript-always' ? 'always'
+    orphanMode = (r.message === '/orphanscript-always' || r.message.includes('ORPHAN-ALWAYS-CASE')) ? 'always'
       : r.message === '/orphanscript-always-notool' ? 'always-no-tool'
       : (r.message.includes('ORPHAN-REJECT-CASE') || r.message === '/orphanscript-reject') ? 'reject'
+      : r.message.includes('ORPHAN-FORCE-OK-CASE') ? 'force-ok'
+      : r.message.includes('ORPHAN-FORCE-BAD-CASE') ? 'force-bad'
       : r.message === '/orphanscript-stall' ? 'stall' : 'once';
     // 'delay'：纠正成功回合延迟 500ms 才结算——两步自动化回归用它区分
     // 「纠正结算前就放行第二步」（修前缺陷）与「等纠正收口再推进」（修复后）。
     if(r.message.includes('ORPHAN-SCRIPT-CASE')) orphanMode = 'delay';
     emitOrphanScript(()=>{}, {
-      stopReason: r.message === '/orphanscript-aborted' ? 'aborted'
-        : r.message === '/orphanscript-length' ? 'length' : 'stop',
+      stopReason: r.message === '/orphanscript-aborted' ? 'aborted' : 'stop',
       dropSettled: r.message === '/orphanscript-nosettle',
     });
+    return;
+  }
+  // 误报反例 D：subagent 报的是非 workflow 协议错误（agent 不可用）——不属于本缺陷形态。
+  if(r.message === '/orphanscript-plainerr') {
+    ok({});
+    send({type:'agent_start'});
+    send({type:'tool_execution_end',toolName:'subagent',toolCallId:'sub-plain',isError:true,result:{content:[{type:'text',text:'agent unavailable: reviewer'}]}});
+    send({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'```js workflow\nconst r = await runs.all([]);\nreturn r;\n```'}]}});
+    send({type:'agent_end',messages:[]});
+    setTimeout(()=>send({type:'agent_settled'}), 30);
+    return;
+  }
+  // 误报反例 E：workflow 协议报错后改用独立调用并成功，末条贴脚本只是说明——本回合已交付。
+  if(r.message === '/orphanscript-recovered-script') {
+    ok({});
+    send({type:'agent_start'});
+    send({type:'tool_execution_end',toolName:'subagent',toolCallId:'sub-wf',isError:true,result:{content:[{type:'text',text:'workflow: true needs one fenced block; found 0.'}]}});
+    send({type:'tool_execution_start',toolName:'subagent',toolCallId:'sub-ok2',args:{agent:'code-reviewer'}});
+    send({type:'tool_execution_end',toolName:'subagent',toolCallId:'sub-ok2',result:{content:[{type:'text',text:'reviewer started'}]}});
+    send({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'```js workflow\nconst r = await runs.all([]);\nreturn r;\n```'}]}});
+    send({type:'agent_end',messages:[]});
+    setTimeout(()=>send({type:'agent_settled'}), 30);
     return;
   }
   // 误报反例 C：本回合 subagent 先失败后成功，最终回复是干净正文——不得纠正。
@@ -182,6 +213,17 @@ function handle(r) {
   // 编排 handoff 消息按角色分流：执行者回合丢失 agent_settled（假 running，等 forceSettle
   // 自愈推进状态机）；规划者复核/结论回合正常结算，让 forceSettle 后流水线能自己跑完。
   if(r.message.startsWith('/desktop-retry-')) {
+    // 结算握手（retry-continuation 真实语义）：streaming 中 handler 抛错 → extension_error
+    // 事件 + handled 返回，绝不产生回合。否则握手命令会被当成普通 prompt 起新回合，
+    // 让「真在跑不收口」这类用例被合成结算拉直成 idle（测试环境失真）。
+    if(r.message.includes('-settle {')) {
+      if(streaming) {
+        const gen = (/^\/desktop-retry-([^\s/]+)-settle /.exec(r.message) || [])[1] || 'g';
+        send({type:'extension_error',extensionPath:'command:desktop-retry-'+gen+'-settle',event:'command',error:'Desktop settlement could not be confirmed'});
+        return ok({disposition:'handled'});
+      }
+      return ok({disposition:'handled'});
+    }
     // 孤儿脚本纠正命令：'always' 场景下纠正回合再次打印脚本（验证升级报错），
     // 其余场景视为纠正成功（普通结算，不再出现孤儿形态）。
     if(r.message.includes('-workflow-script')) {
@@ -209,6 +251,27 @@ function handle(r) {
       }
       if(orphanMode === 'always') { emitOrphanScript(()=>{}); return; }
       if(orphanMode === 'always-no-tool') { emitOrphanScript(()=>{}, { skipSubagentError: true }); return; }
+      // 纠正回合再次只贴脚本且 agent_settled 丢失：bare agent_end，等 verifyStuckRun → forceSettle。
+      if(orphanMode === 'force-bad') {
+        streaming = true;
+        send({type:'agent_start'});
+        send({type:'tool_execution_end',toolName:'subagent',toolCallId:'sub-orphan-2',isError:true,result:{content:[{type:'text',text:'workflow: true needs one fenced block; found 0.'}]}});
+        send({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'```js workflow\nconst r = await runs.all([]);\nreturn r;\n```'}]}});
+        send({type:'agent_end',messages:[]});
+        streaming = false;
+        return;
+      }
+      // 纠正成功但 agent_settled 丢失：bare agent_end，等 verifyStuckRun → forceSettle 补发终态。
+      if(orphanMode === 'force-ok') {
+        streaming = true;
+        send({type:'agent_start'});
+        send({type:'tool_execution_start',toolName:'subagent',toolCallId:'sub-ok-correction',args:{agent:'reviewer'}});
+        send({type:'tool_execution_end',toolName:'subagent',toolCallId:'sub-ok-correction',result:{content:[{type:'text',text:'review complete'}]}});
+        send({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'子代理已完成复核，结果如下。'}]}});
+        send({type:'agent_end',messages:[]});
+        streaming = false;
+        return;
+      }
       // 纠正成功：规划者改为真正干活（写出计划清单），状态机应正常推进到 executing。
       streaming = true;
       send({type:'agent_start'});
@@ -216,7 +279,7 @@ function handle(r) {
       send({type:'tool_execution_end',toolName:'desktop_update_plan',toolCallId:'plan-corrected',result:{}});
       send({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'已改为实际发起子代理调用。'}]}});
       send({type:'agent_end',messages:[]});
-      setTimeout(()=>{ streaming = false; send({type:'agent_settled'}); }, 30);
+      setTimeout(()=>{ streaming = false; correctionSettled = true; send({type:'agent_settled'}); }, 30);
       return;
     }
     ok({});

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isOrphanWorkflowScriptMessage } from '../src/shared/workflow-script-guard';
+import { isOrphanWorkflowScriptMessage, isWorkflowProtocolFailure } from '../src/shared/workflow-script-guard';
 
 const text = (s: string, stopReason = 'stop') => ({ role: 'assistant', stopReason, content: [{ type: 'text', text: s }] });
 const SCRIPT = '```js workflow\nconst results = await runs.all([\n  { key: "p1", label: "复核", agent: "code-reviewer", task: "只读审查" },\n]);\nreturn results;\n```';
@@ -41,5 +41,24 @@ describe('isOrphanWorkflowScriptMessage', () => {
     for (const value of [undefined, null, {}, { content: 'x' }, { content: [null, { type: 'text' }] }]) {
       expect(isOrphanWorkflowScriptMessage(value)).toBe(false);
     }
+  });
+});
+
+describe('isWorkflowProtocolFailure', () => {
+  const toolError = (text: string) => ({ isError: true, content: [{ type: 'text', text }] });
+  // 文案与 pi-subagents reply-workflow-script.ts 的协议报错逐字对齐。
+  it('recognizes the pi-subagents workflow protocol error wording', () => {
+    expect(isWorkflowProtocolFailure(toolError('workflow: true only works from a model subagent tool call whose assistant message contains the ```js workflow block; other callers must pass a script path such as workflow: "./script.js".'))).toBe(true);
+    expect(isWorkflowProtocolFailure(toolError('This reply has 2 subagent calls with workflow: true; a reply can carry only one. Pass other scripts as workflow file paths.'))).toBe(true);
+    expect(isWorkflowProtocolFailure(toolError("The script's fenced block in this reply is not closed."))).toBe(true);
+    expect(isWorkflowProtocolFailure(toolError("The script's fenced block in this reply is empty."))).toBe(true);
+    expect(isWorkflowProtocolFailure(toolError('workflow: true needs one fenced block in the same reply as the tool call, opened with the exact line "```js workflow" and closed with "```"; found 0.'))).toBe(true);
+  });
+  it('ignores non-protocol failures: timeouts, unavailable agents, plain errors', () => {
+    expect(isWorkflowProtocolFailure(toolError('workflow execution timed out after 300000ms'))).toBe(false);
+    expect(isWorkflowProtocolFailure(toolError('agent unavailable: reviewer'))).toBe(false);
+    expect(isWorkflowProtocolFailure(toolError('Invalid arguments: agent is required'))).toBe(false);
+    expect(isWorkflowProtocolFailure('plain string result')).toBe(false);
+    expect(isWorkflowProtocolFailure(undefined)).toBe(false);
   });
 });
