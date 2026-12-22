@@ -27,7 +27,7 @@ import { subagentAsyncRoot } from './subagent-snapshots';
 import { loadContinuations, recordContinuation, resolveContinuation, saveContinuations } from './session-continuations';
 import { OrchestratorMachine, PLAN_TOOL_NAME, ANSWER_TOOL_NAME } from './orchestrator';
 import { classifySlashInput, type SlashInputDecision } from '../../shared/slash-input';
-import { readEffectiveOrchestratorPair, readProjectOrchestratorPair } from './settings-service';
+import { readEffectiveOrchestratorPair, readProjectOrchestratorPair, readSessionOrchestratorFlag, writeSessionOrchestratorFlag } from './settings-service';
 import { isOrchestratorPair, ORCHESTRATOR_GUIDANCE, orchestratorSlashBlockMessage, type OrchestratorPair } from '../../shared/orchestrator';
 /** prompt 出栈前登记的图片 sidecar：pi 的 queue_update 只回文本，权威队列到达后
  *  按 文本+behavior+出现次序 把图接回。at 用于过期清理（暂存一直未被任何 queue_update
@@ -249,8 +249,23 @@ export class PiBackend {
       // need a resumable empty history before ensure returns; main sessions stay lazy.
       if (input.sidecarOf !== undefined) fs.writeFileSync(file, JSON.stringify({ type: 'session', version: 3, id, timestamp: new Date().toISOString(), cwd }) + '\n', { flag: 'wx', mode: 0o600 });
     }
+    // 编排配对跨重启保持：曾被开启编排的会话（落盘标记）在重连未显式带 pair/模型时，自动重挂当前生效配对
+    // （项目覆盖 > 全局；checkProjectPair 要求与当前配置一致，所以不用旧快照）。当前无配对配置时不重挂。
+    let restoredOrchestrator = false;
+    if (input.sourceKey && !input.orchestrator && !input.model && input.sidecarOf === undefined && this.dataDir && readSessionOrchestratorFlag(this.dataDir, fileKey(file))) {
+      const effective = this.projectPairFor(cwd!) ?? undefined;
+      if (effective) { input = { ...input, orchestrator: effective }; restoredOrchestrator = true; }
+    }
     if (firstPromptModel) this.firstPromptModels.set(fileKey(file), firstPromptModel);
-    return this.launch({ cwd, file, origin, sidecarOf: input.sidecarOf, trustProject: input.trustProject, permission: input.permission, executionMode: input.executionMode, systemPrompt: input.systemPrompt, tools: input.tools, model: input.model, orchestrator: input.orchestrator });
+    const launched = await this.launch({ cwd, file, origin, sidecarOf: input.sidecarOf, trustProject: input.trustProject, permission: input.permission, executionMode: input.executionMode, systemPrompt: input.systemPrompt, tools: input.tools, model: input.model, orchestrator: input.orchestrator });
+    if (restoredOrchestrator) {
+      // launch 返回时模型表已就绪，立即把运行模型切到 planner；失败不阻塞连接（首条消息 begin 会重试 applyRole）。
+      const internal = this.active.get(launched.key);
+      if (internal?.orchestrator) { try { await this.applyRole(internal, 'planner'); } catch { /* 首回合开始时会再切 */ } }
+      const current = this.runs().find(r => r.key === launched.key);
+      if (current) return current;
+    }
+    return launched;
   }
   private compactionStarts = new WeakMap<Running, number>();
   private compactionAnchors = new WeakMap<Running, number>();
@@ -644,6 +659,9 @@ export class PiBackend {
           }
         }).catch(() => { /* 会话可能已关闭；下次打开补全面板时还会按需重拉 */ });
       }, 8000).unref();
+      if (input.orchestrator && this.dataDir && input.sidecarOf === undefined) {
+        try { writeSessionOrchestratorFlag(this.dataDir, fileKey(input.file), true); } catch { /* 落盘失败不影响已建立的会话 */ }
+      }
       return { ...view };
     } catch (err) {
       // 首帧（含重试）超时仍失败：红条要能区分「真的坏了」与「太大/太慢」。
@@ -1329,6 +1347,7 @@ export class PiBackend {
       if (this.dataDir && typeof next === 'string' && next && canonical(next) !== canonical(run.input.file)) {
         saveContinuations(this.dataDir, recordContinuation(loadContinuations(this.dataDir), run.input.file, next));
         // 二次编辑重发必须喂链尾（否则 record 会用过期链头产生断链映射）。
+        if (readSessionOrchestratorFlag(this.dataDir, fileKey(run.input.file))) writeSessionOrchestratorFlag(this.dataDir, fileKey(canonical(next)), true);
         run.input.file = canonical(next);
         run.view.historyKey = fileKey(run.input.file);
         this.onContinuation?.(key, fileKey(run.input.file));
@@ -1908,6 +1927,7 @@ export class PiBackend {
       run.view.orchestratorPair = undefined;
       run.view.orchestrator = undefined;
       run.view.userMode = undefined;
+      if (this.dataDir) { try { writeSessionOrchestratorFlag(this.dataDir, fileKey(run.input.file), false); } catch { /* 内存已退出编排，不阻塞 */ } }
       this.emit({ type: 'run', run: { ...run.view } });
     }
     return { ...run.view };

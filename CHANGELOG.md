@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- Orchestrator sessions stay orchestrated after restarting Desktop. Previously, reopening an existing session after a restart brought it back as a normal session with whatever model pi defaulted to, not your configured planner — you had to re-enable Orchestrator from the model menu. A session that used Orchestrator now remembers that across restarts and reconnects with your current project (or global) orchestrator pair, with the planner model active right away. Switching the session back to a plain model still turns it off for good.
+
+### 中文
+
+- 编排会话重启 Desktop 后仍是编排会话。此前重启后打开既有会话，会以普通会话连接，模型变成 pi 默认的模型而不是配对里的 planner——需要手动在模型菜单重新开启 Orchestrator。现在开启过编排的会话会跨重启记住这一状态：重连时自动重挂当前的配对（项目覆盖优先于全局，与实时配置保持一致），并立即切到 planner 模型。手动切回普通模型则仍然会彻底退出编排。
+
 ## [0.1.75] - 2026-12-21
 
 ### English
