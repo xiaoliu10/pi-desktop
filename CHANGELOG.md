@@ -7,11 +7,11 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ### English
 
-- The right-click menu for chat links is readable again in dark mode. The menu is rendered outside the themed subtree, inherited a light-gray text color and fell back to a white background, so on the dark theme the items were essentially invisible (contrast 1.18:1). It now renders inside the themed subtree and uses the theme's own text/surface variables — 16.1:1 in dark mode, 16.8:1 in light.
+- The right-click menu for chat links (and the `file://` link menu that shares it) is readable again. It used to be mounted outside the themed subtree, so it inherited a light-gray text color and fell back to a plain white background — measured 1.21:1 contrast in *both* light and dark themes, i.e. effectively invisible. It now mounts inside the themed subtree with its rules scoped accordingly: text colour follows the theme (16.8:1 light, 16.1:1 dark) while the original item padding, font size and primary weight are preserved.
 
 ### 中文
 
-- 聊天链接的右键菜单在暗色主题下重新可读了。此前菜单渲染在主题子树之外、继承浅灰文字并回落到白色背景，暗色主题下几乎看不见（对比度仅 1.18:1）。现在菜单渲染进主题子树并使用主题自己的文字/背景变量——暗色 16.1:1，亮色 16.8:1。
+- 聊天链接的右键菜单（以及共用它的 `file://` 链接菜单）重新可读了。此前菜单渲染在主题子树之外，继承浅灰文字并回落到纯白背景——实测明暗两套主题都只有 1.21:1，基本看不清。现在菜单挂进主题子树并同步收窄样式选择器：文字颜色跟随主题（亮色 16.8:1、暗色 16.1:1），同时保留原有菜单项内边距、字号与主项字重。
 
 ## [0.1.76] - 2026-12-22
 

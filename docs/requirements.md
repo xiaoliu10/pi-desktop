@@ -855,7 +855,7 @@
 - 兜底：无接收方（`BrowserPanel` 从未挂载、或 replica 单独渲染/测试环境）时退回系统浏览器，链接绝不「点了没反应」。
 - 非 `http(s)`（`file://` 交付文件等）行为不变：仍走 `openLocalFile`，右键不弹菜单。
 - 回归：`tests/chat-link-sidebar.browser.cjs`（真实浏览器：默认侧栏 / 不走 window.open / 右键菜单存在 / 菜单项走系统浏览器）；`tests/chat-link-click.browser.cjs` 守「无顶层导航」。
-- **菜单可读性**：右键菜单挂在 `.pireplica` 子树内，明暗两套主题下菜单文字与实际背景的 WCAG 对比度均 ≥ 4.5（R-render 域通用可读性，2026-12-23 用户实报暗色主题白底浅字 1.18:1 不可读）。改菜单宿主节点（`document.body` ↔ `.pireplica`）或颜色来源时必须同步本条；回归 `tests/linkmenu-contrast.browser.cjs`（明/暗双主题真实 computed 对比度 + 宿主断言）。
+- **菜单可读性与样式来源**：外链与 `file://` 两种右键菜单共用 `.pi-linkmenu`，必须挂进 `.pireplica` 子树，且样式规则带 `.pireplica` 前缀——通用 `.pireplica button` 重置（`tokens.css`）会压掉未 scoped 的单类名规则。菜单项内边距 7px 10px、字号 13px、主项字重 500、hover 取 `--pi-bg-hover` 都要真实生效（`604b532` 原版布局本就正常，是宿主变更后才会被重置压掉）。明/暗两套主题下**每个**菜单项真实渲染前景与背景的 WCAG 对比度 ≥ 4.5，且文字颜色随主题变化（604b532 实测基线：明暗均 **1.21:1**，浅字 `rgb(230,234,242)` 压白底 `rgb(255,255,255)`，两套主题同样不可读；修复后亮色 16.8:1 / 暗色 16.1:1）。改菜单宿主、`.pi-linkmenu` 选择器优先级，或新增共用该菜单样式的浮层时必须同步本条；回归 `tests/linkmenu-contrast.browser.cjs`（真实 ChatMarkdown 右键打开，明/暗逐菜单项对比度 + 宿主 + 布局属性 + hover 规则 + 共享 `file://` 菜单断言）。
 
 **状态**：实现与真实浏览器验证通过，待发版验收。
 
