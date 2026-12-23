@@ -13,7 +13,8 @@ function setup(indexOverride?:unknown){const root=fs.mkdtempSync(path.join(os.tm
  service=new AutomationService(path.join(root,'automation.json'),()=>backend as unknown as PiBackend,()=>index,()=>{},()=>now);services.push(service);
  const task=(overrides:Partial<AutomationTask>={})=>service.saveTask({id:'',name:'Daily check',cwd:root,prompt:'Check only',args:{},permission:'plan',schedule:{kind:'interval',minutes:1},enabled:true,runCount:0,updatedAt:0,...overrides});
  const workflow=(overrides:Partial<SavedWorkflow>={})=>service.saveWorkflow({id:'',name:'Review',description:'Review changes',whenToUse:'Before commit',scope:'project',cwd:root,parameters:[{name:'target',type:'string',required:true,description:'Target'}],steps:[{id:'1',name:'Inspect',prompt:'Inspect {{target}}'},{id:'2',name:'Summarize',prompt:'Summarize findings'}],updatedAt:0,...overrides});
- const settle=(key:string)=>service.onPiEvent({type:'rpc',key,generation:'g',event:{type:'agent_settled'}});
+ // 真实流程里 agent_settled 前必有本回合的 agent_start：助手按同一事件序喂入（结算归属依赖它）。
+ const settle=(key:string)=>{service.onPiEvent({type:'rpc',key,generation:'g',event:{type:'agent_start'}} as never);service.onPiEvent({type:'rpc',key,generation:'g',event:{type:'agent_settled'}} as never);};
  return {root,service,backend,task,workflow,settle,now:()=>now,advance:(ms:number)=>{now+=ms;}};
 }
 it('validates dates, intervals, five-field cron and computes the next future occurrence',()=>{
@@ -350,4 +351,71 @@ it('list exposes enabled so callers can tell live tasks from stopped ones', () =
   const listed = (res.tasks as Array<Record<string, unknown>>)[0];
   expect(listed.id).toBe(t.id);
   expect(listed.enabled).toBe(false);
+});
+
+// ── 2026-12-22 复核修订：结算与错误必须归属到等待中的步骤 ──────────────────────
+// 迟到/上一步的真实 agent_settled（无 source、且武装后没有新回合）不得替武装中的步骤
+// 收尾；否则上一步纠正回合的补发结算会把下一步误判完成并提前投递（#249 复核实证）。
+it('a late source-less settlement without a fresh turn cannot finish the armed step', async () => {
+  const h = setup();
+  (h.backend as unknown as { runs: unknown }).runs = vi.fn(() => [{ key: 'run-1', cwd: h.root, status: 'idle', timing: { startedAt: 1 } }]);
+  const w = h.workflow();
+  h.service.runWorkflow({ id: w.id, cwd: h.root, args: { target: 'X' }, permission: 'ask' });
+  await vi.waitFor(() => expect(h.backend.prompt).toHaveBeenCalledTimes(1));
+  // 迟到结算先到：本步骤必须仍在等待。
+  h.service.onPiEvent({ type: 'rpc', key: 'run-1', generation: 'g', event: { type: 'agent_settled' } } as never);
+  await new Promise(r => setTimeout(r, 0));
+  expect(h.service.snapshot().runs[0].steps[0].status).toBe('running');
+  expect(h.backend.prompt).toHaveBeenCalledTimes(1);
+  // 本步骤自己的回合（新 agent_start 之后）正常结算。
+  h.service.onPiEvent({ type: 'rpc', key: 'run-1', generation: 'g', event: { type: 'agent_start' } } as never);
+  h.service.onPiEvent({ type: 'rpc', key: 'run-1', generation: 'g', event: { type: 'agent_settled' } } as never);
+  await vi.waitFor(() => expect(h.service.snapshot().runs[0].steps[0].status).toBe('succeeded'));
+  await vi.waitFor(() => expect(h.backend.prompt).toHaveBeenCalledTimes(2));
+});
+
+// backend 会反复重放 run 视图（view.error 可能仍是旧错误）：武装时已存在的历史错误、
+// 与武装时相同错误的重放都不得归因当前步骤；只有新错误才能让步骤失败。
+it('replayed historical run errors do not fail the armed step; a genuinely new error still does', async () => {
+  const h = setup();
+  (h.backend as unknown as { runs: unknown }).runs = vi.fn(() => [{ key: 'run-1', cwd: h.root, status: 'idle', timing: { startedAt: 1 }, error: 'historical error' }]);
+  const w = h.workflow();
+  h.service.runWorkflow({ id: w.id, cwd: h.root, args: { target: 'X' }, permission: 'ask' });
+  await vi.waitFor(() => expect(h.backend.prompt).toHaveBeenCalledTimes(1));
+  // 与基线相同的历史错误重放：不归因。
+  h.service.onPiEvent({ type: 'run', run: { key: 'run-1', status: 'running', error: 'historical error' } as never });
+  h.service.onPiEvent({ type: 'rpc', key: 'run-1', generation: 'g', event: { type: 'agent_settled', source: 'desktop-force-settle' } } as never);
+  await vi.waitFor(() => expect(h.service.snapshot().runs[0].steps[0].status).toBe('succeeded'));
+  await vi.waitFor(() => expect(h.backend.prompt).toHaveBeenCalledTimes(2));
+  // 新错误（不同于基线）仍必须让步骤失败并传播真实原因。
+  h.service.onPiEvent({ type: 'run', run: { key: 'run-1', status: 'running', error: 'fresh failure' } as never });
+  h.service.onPiEvent({ type: 'rpc', key: 'run-1', generation: 'g', event: { type: 'agent_settled', source: 'desktop-workflow-script-fail' } } as never);
+  await vi.waitFor(() => expect(h.service.snapshot().runs[0].status).toBe('failed'));
+  expect(h.service.snapshot().runs[0].error).toContain('fresh failure');
+});
+
+// 错误基线必须在**投递前**取样：真实 backend 进入新回合时会先清空 view.error
+// （backend.ts 的 startsGroup 分支），prompt 返回 'started' 之后才重读就只能拿到
+// undefined——历史错误失去基线，它的重放会被误归因到当前步骤（2026-12-22 复核实证）。
+// 上面那条用例的桩返回 undefined（不走 started 分支），恰好绕过了重读代码，因此抓不到
+// 这个时序缺陷；本用例按真实时序补桩（返回 started 前清空错误）把它坐实。
+it('keeps the historical error baseline across the prompt-time view reset', async () => {
+  const h = setup();
+  const view: { key: string; cwd: string; status: string; timing: { startedAt: number }; error?: string } =
+    { key: 'live-1', cwd: h.root, status: 'idle', timing: { startedAt: 1 }, error: 'historical error' };
+  (h.backend as unknown as { runs: unknown }).runs = vi.fn(() => [view]);
+  (h.backend as unknown as { prompt: unknown }).prompt = vi.fn(async () => { view.error = undefined; return 'started'; });
+  const w = h.workflow();
+  h.service.runWorkflow({ id: w.id, cwd: h.root, args: { target: 'X' }, permission: 'ask' });
+  await vi.waitFor(() => expect(h.backend.prompt).toHaveBeenCalledTimes(1));
+  // 投递后 backend 重放仍带历史错误的 run 视图：与基线相同 → 不归因，步骤正常推进。
+  h.service.onPiEvent({ type: 'run', run: { ...view, status: 'running', error: 'historical error' } as never });
+  h.service.onPiEvent({ type: 'rpc', key: 'live-1', generation: 'g', event: { type: 'agent_settled', source: 'desktop-force-settle' } } as never);
+  await vi.waitFor(() => expect(h.service.snapshot().runs[0].steps[0].status).toBe('succeeded'));
+  await vi.waitFor(() => expect(h.backend.prompt).toHaveBeenCalledTimes(2));
+  // 基线仍要能分辨真错误：下一步的新错误必须让步骤失败并传播原因。
+  h.service.onPiEvent({ type: 'run', run: { ...view, status: 'running', error: 'fresh failure' } as never });
+  h.service.onPiEvent({ type: 'rpc', key: 'live-1', generation: 'g', event: { type: 'agent_settled', source: 'desktop-force-settle' } } as never);
+  await vi.waitFor(() => expect(h.service.snapshot().runs[0].status).toBe('failed'));
+  expect(h.service.snapshot().runs[0].error).toContain('fresh failure');
 });

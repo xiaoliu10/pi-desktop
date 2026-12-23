@@ -671,6 +671,23 @@
 
 **回归触发**：改 `src/shared/slash-input.ts` 分类/过滤、`backend.ts` 的 `orchestratorBlocksSlash`/`assertPlanSlashAllowed`/prompt() begin-skip/assertResendable 同口径、`PiReplicaApp.tsx` slashCommands memo、fake-pi 命令表与 /goal、/goal-list fixture 时必须同步本条。
 
+### R-collab-09　Orchestrator 编排会话跨重启保持配对与 planner 模型
+
+**需求**：已开启 Orchestrator 编排的会话（经「Orchestrator」菜单启用，或新建时以编排模式创建）在 Desktop 重启后重新打开（预热/选中会话走 `connect({sourceKey})`，不带 `orchestrator` 参数）时，必须自动恢复为编排会话，而不是静默退化为普通会话、显示非 planner 的模型。恢复用的是**当前生效配对**（项目覆盖 > 全局，`projectPairFor`），不用会话旧快照——与 `checkProjectPair` 的「运行中配对必须与当前项目/全局配置一致」契约保持一致。恢复时立即 `applyRole('planner')` 把运行模型切到 planner，会话仍空闲、下一条用户消息才 `begin` 新任务。
+
+**验收标准**：
+- 会话开启编排 → 进程重启（同一 index/dataDir 起新 backend 实例，内存状态清空）→ 无 pair `connect({sourceKey})`：返回 `orchestratorPair`（当前生效配对）、`model` 为 planner 模型、`status` 为 idle；随后发任务可正常写清单并推进至 `executing`。
+- 用户在编排会话中切回普通模型（退出编排，`model()` 清 orchestrator）→ 落盘标记同步清为 false → 重启重连不再自动挂回编排。
+- 普通会话从未开启编排 → 重启重连不自动挂编排。
+- 开启后项目/全局配对在设置中被移除（当前无有效配对）→ 重启重连不自动挂编排（不崩溃、不触发 `checkProjectPair` 报错），不伪造「仍在编排」。
+- 开启后项目配对被修改 → 重启重挂的是当前项目配对（项目覆盖全局），而非启用时的旧快照。
+
+**状态**：满足（回归测试覆盖，待审查/发版）。实现点：`backend.ts` `launch` 成功落盘 `sessionOrchestrator` 标记、`connect` 重连恢复、`model` 禁用清除、`forkTo` 链尾迁移；`settings-service.ts` `readSessionOrchestratorFlag` / `writeSessionOrchestratorFlag`（`mergeJson` 整文件合并，不被渲染层保存抹掉，值未变不写盘）。
+
+**上游依赖**：无。
+
+**回归触发条件**：改 `connect`/`launch`/`enableOrchestrator`/`model`/`forkTo`/`checkProjectPair`、`projectPairFor` 配对解析或 `desktop-preferences.json` 读写方式时必跑；回归测试在 `tests/pi-backend.test.ts`（5 条重启恢复用例）。
+
 ### R-collab-06　编排相位不改写用户的访问模式
 
 **需求**：双模型编排的内部相位（规划/执行/复核/接管）对用户完全透明，**不得改写用户选定的访问模式**。用户实报：内部切「计划模式」会让策略扩展收窄工具表并对扩展工具弹审批，完全访问被静默降级，出现大量权限确认交互。
@@ -1143,3 +1160,26 @@
 **状态**：满足（2026-11-11，`backend.ts` stuckScan/verifyStuckRun 双向对账）。
 
 **回归触发**：改 `backend.ts` 的 `stuckScan`/`verifyStuckRun`/`forceSettle`、`STUCK_SILENCE_MS` 语义、pi `get_state` 的 `isStreaming` 语义（现为 `_isAgentRunActive`，覆盖工具执行）。测试：`tests/run-selfheal.test.ts`（假 idle 自愈拉直 + 真空闲不误翻；假 running 方向既有用例保持绿）。
+
+### R-run-02　孤儿 workflow 脚本结算守卫：协议失败后只打印脚本不得当作交付
+
+**需求**：当模型调用 `subagent({ workflow: true })` 触发协议错误（如未在同一条回复附带 ```js workflow``` 围栏块），随后仅把内部 workflow 脚本当作普通回复正文输出（无任何 `toolCall`、`stopReason='stop'`）并收口时，宿主绝不能把这段未执行的脚本当成有效交付（非编排静默回到 idle，或编排被 `onSettled` 推进到 `done`/`concluding`）。Desktop 必须在结算守卫层拦下该回合，**绝不解析或执行正文里的脚本**，仅下发一次隐藏的有界纠正指令（经 `/desktop-retry-<gen>-workflow-script` 扩展桥接，验证 live 上下文与空闲状态），让模型改为真实发起子代理调用；若纠正回合再次出现孤儿脚本（即使未再调 `subagent` 报错），立即升级为明确错误提示（说明子代理未启动且脚本不会被执行），编排任务按取消收口并恢复访问模式。正常带解释的脚本示例、真实 `subagent` 调用、普通 JS 代码块与 `aborted`/停止回合均不得被误拦。
+
+**验收**：
+- 形状判定（`isOrphanWorkflowScriptMessage`）：仅命中「无 `toolCall` + 仅 1 个 `js`/`javascript` 围栏块（带 `workflow` 标签或体内含**裸** `runs.*(...)` 调用）+ 围栏外非空白正文 ≤16 字」；普通 `js`/`ts` 代码块、带完整说明的回复、含 `toolCall` 的消息、以及 `foo.runs.bar(` / `obj.runs.all(` 这类属性链成员调用均返回 false。
+- 首次命中：`agent_settled` 与 `forceSettle` 均幂等拦截，不下发第二次；经 `/desktop-retry-<gen>-workflow-script` 注入 `display:false` 隐藏纠正，不报错卡；编排任务停留在当前 phase，纠正回合正常干活后流水线照常推进。
+- **结算保持（hold）**：纠正期间 run 保持 `running`、计时延续、队列与停止能力不变，且**不得**向外部广播成功结算——转发的结算事件必须是 `desktop_retry_group_wait`（与「重试链未结束」同一形状）。否则定时任务/工作流会在纠正回合开始前就把该步骤判成成功并投递下一步（实测两步工作流复现）。
+- **失败传导**：纠正被运行时拒绝（真实契约：pi 的 handler 抛错 → `extension_error` 事件 + RPC 以 `handled` 成功返回，见 `core/agent-session.js:1878-1894`）或超时未启动时，必须以可见错误 + 终态收口：错误先经 run 事件到达（自动化据此记录真实失败原因），再补发合成结算；自动化步骤记 `failed`、后续步骤保持 `pending`、不自动派发排队追问（队列保留给用户处置）。
+- **纠正启动哨兵**：纠正命令被运行时吞掉（既无回合也无报错）时按超时失败收口，不得让 run 永久悬在 running。
+- **归属与时序**：迟到的 `extension_error`（用户已停止或已开启新任务）不得伪造错误卡；`setEffectiveMode` 抛错（如仍有待审批）不得吞掉取消状态与错误广播。
+- 协议失败判定：只有 subagent 工具结果的报错文案命中 pi-subagents 协议措辞（```js workflow 约定 / `workflow: true` 用法 / fenced block 校验，`isWorkflowProtocolFailure`）才武装守卫；超时、agent 不可用等非协议失败不触发纠正，后续一次成功调用即撤销资格（末条贴脚本仅作说明不算未交付）。
+- 再次命中（含纠正回合不再调 `subagent` 直接又贴脚本）：不再自动纠正，设置明确错误 `run.view.error`（含「子代理未启动」「不会被执行」），编排任务取消并还原 `userMode`。
+- 扩展桥接校验：拒绝旧 generation、错误 sessionFile、非空闲/有排队、重放 token、末条非 `assistant stop` 或含 `toolCall` 的上下文（error/aborted/length 交给既有中止/重试语义）；`consumed` 集合只在 session_shutdown 整体清空（不得按容量淘汰，否则会重放纠正）。
+- **已知边界（有意保守，宁漏不误拦）**：同一条回复含 2 个及以上 js 围栏不判孤儿；`stopReason='aborted'/'error'` 不判（未收口的回合交给既有中止/重试语义）。
+- 零误拦：本回合无 `subagent` 报错、回复含完整正文说明、`stopReason='aborted'` 或用户主动停止时均不触发。
+
+**自动化结算/错误归属**：等待中的步骤只接受「武装之后新开过回合」的真实结算与「与武装时基线不同」的新 run 错误——上一步纠正回合补发的迟到结算（`agent_settled` 无 source、无新回合）不得替下一步收尾，backend 重放的 run 视图里携带的历史错误不得让当前步骤失败；宿主合成信号（`desktop-force-settle` / `desktop-workflow-script-fail`）由 backend 保证恰好一次，直接可信。
+
+**状态**：满足（2026-12-22，`src/shared/workflow-script-guard.ts` + `src/main/pi/backend.ts` + `src/main/pi/automation-service.ts` 失败传导与结算/错误归属 + `extensions/desktop-policy/retry-continuation.mjs`）。首轮独立审查（`/tmp/pr249-review.fd1fa395.md`，APPROVE）提出的 F1（真实拒绝路径零覆盖）/F3（成员调用误判）/F5（模式恢复抛错吞掉收口）已在本条验收内闭合；第二轮只读复核的「迟到结算误判下一步成功」「历史 run 错误误归当前步骤」「丢结算用例名不副实」「协议判定过宽」四项已按本轮修订闭合（迟到结算归属实测：修前第二步被误判成功，修后必须等自己的回合结算）。
+
+**回归触发**：改 `workflow-script-guard.ts` 判定规则、`backend.ts` 的 `workflowScriptGuard` / `dispatchWorkflowScriptCorrection` / `failWorkflowScriptCorrection` / `forceSettle` / `agent_settled` / `advanceOrchestrator` 的结算转发、`automation-service.ts` 的 `stepErrors` 传导与结算/错误归属、`retry-continuation.mjs` 的 `-workflow-script` 扩展命令。测试：`tests/workflow-script-guard.test.ts`（形状判定 + 成员调用/多围栏边界 + 协议文案正反例）、`tests/retry-continuation.test.ts`（命令校验/去重）、`tests/pi-backend.test.ts`（16 条：一次性纠正、升级报错、forceSettle 恰好补发一次、真实 `extension_error`、纠正被吞哨兵超时、自动化两步时序与失败传导、迟到错误归属、迟到结算不得推进下一步、模式恢复抛错仍收口、零误拦反例）、`tests/pi-automation.test.ts`（迟到无 source 结算不得收尾武装步骤、历史错误重放不归因当前步骤）、`tests/orphan-workflow-guard.browser.cjs`（真实 Chromium：纠正期间不误报错误横幅、失败横幅留存且可关闭）。变异复验（2026-12-22 实测红数）：禁用 `workflowScriptGuard` → 15 条红；短路 `extension_error` 分支 → 2 条红；移除结算归属门 → 1 条红；协议判定放宽为 `/workflow/i` → 2 条红。

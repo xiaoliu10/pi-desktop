@@ -27,8 +27,9 @@ import { subagentAsyncRoot } from './subagent-snapshots';
 import { loadContinuations, recordContinuation, resolveContinuation, saveContinuations } from './session-continuations';
 import { OrchestratorMachine, PLAN_TOOL_NAME, ANSWER_TOOL_NAME } from './orchestrator';
 import { classifySlashInput, type SlashInputDecision } from '../../shared/slash-input';
-import { readEffectiveOrchestratorPair, readProjectOrchestratorPair } from './settings-service';
+import { readEffectiveOrchestratorPair, readProjectOrchestratorPair, readSessionOrchestratorFlag, writeSessionOrchestratorFlag } from './settings-service';
 import { isOrchestratorPair, ORCHESTRATOR_GUIDANCE, orchestratorSlashBlockMessage, type OrchestratorPair } from '../../shared/orchestrator';
+import { isOrphanWorkflowScriptMessage, isWorkflowProtocolFailure, ORPHAN_WORKFLOW_SCRIPT_CORRECTION, ORPHAN_WORKFLOW_SCRIPT_ERROR } from '../../shared/workflow-script-guard';
 /** prompt 出栈前登记的图片 sidecar：pi 的 queue_update 只回文本，权威队列到达后
  *  按 文本+behavior+出现次序 把图接回。at 用于过期清理（暂存一直未被任何 queue_update
  *  确认 = pi 已直接分发或丢弃该项，不能再把图配给后来同文本的纯文本排队项）。 */
@@ -72,7 +73,28 @@ function isThirdPartyAskNative(req: PiUiRequest): boolean {
   return /\nType your answer:\s*$/i.test(title) || /\n请输入|\n作答/i.test(title);
 }
 
-interface Running { projectOverride?: boolean; pairInvalidated?: boolean; pairStop?: Promise<unknown>; firstPromptSending?: boolean; modelRefreshReady?: boolean; modelRefreshRevision?: number; modelRefreshDone?: number; modelRefreshTask?: Promise<PiModelRefresh>; modelRefreshWork?: ModelRefreshWork; modelRefreshUncertain?: boolean; modelSwitching?: number; recheckTimer?: ReturnType<typeof setTimeout>; stopQueueSnapshot?: QueuedInput[]; settlement?: { token: string; timer: ReturnType<typeof setTimeout> }; activity: number; /** 假 running 自愈用：全部 pi 事件计数与最近事件时刻 */ eventCount: number; lastEventAt: number; verifying?: boolean; promptSequence: number; retryUncertain: boolean; stopUnconfirmed: boolean; retry: RetryGroups; retryReady: boolean; retryEntryId?: string; deferredQueue: QueuedInput[]; stopEpoch: number; policyReady: boolean; client: PiRpcClient; view: PiRun; input: { cwd: string; trustProject: boolean; permission: AccessMode; executionMode?: Exclude<AccessMode, 'plan'>; file: string; origin: string; sidecarOf?: string; systemPrompt?: string; tools?: string[]; model?: string; orchestrator?: OrchestratorPair }; /** Orchestrator 编排：配对、状态机、当前任务与本回合清单工具计数。 */ orchestrator?: { machine: OrchestratorMachine; taskId?: string; planToolCalls: number; answeredToolCallId?: string; dispatching?: boolean; userMode: AccessMode; awaitingRevision?: number; ended?: boolean; turnError?: string }; dialogs: Map<string, { timer?: ReturnType<typeof setTimeout>; method: string; request: PiUiRequest }>; /** 第三方 ask 插件在供题（desktop-ask 未随会话加载）——事件层把其原生问卷桥接成桌面卡片。 */ thirdPartyAsk: boolean; /** 输出速度采样器（当前连接内有效完成调用；launch 新建 → 断开/重连从零，历史不回推）。 */ outputPerformance: OutputPerformanceTracker; /** tool_execution_start 暂存的问卷入参：首个原生 UI 请求到达即消费；校验失败直接 end 时由 end 清理。 */ pendingAskArgs?: { toolCallId: string; questions: AskBridgeQuestion[] }; /** 活动问卷桥：卡片已下发，后续原生请求按 plan 自动应答。 */ askBridge?: AskBridgeState; queueImages: StagedQueueImage[] }
+/** 孤儿 workflow 脚本守卫状态（2026-12-22 实报）：
+ *  - errorSeen / candidate / evaluated / last 均为单回合状态，在 agent_start 归零；
+ *  - corrected 跨回合保持「本轮任务已自动纠正过一次」，干净回合结算或新用户输入/停止时复位。 */
+interface WorkflowScriptGuardState {
+  errorSeen: boolean;
+  candidate: boolean;
+  corrected: boolean;
+  evaluated: boolean;
+  last?: 'none' | 'corrected' | 'escalated';
+  /** 已下发但回合尚未开始的纠正 token：extension_error/超时/RPC 失败只有命中它才归因本次纠正。 */
+  pendingCorrection?: string;
+  /** 有一次结算被守卫扣下（等纠正回合接管）。它决定「事件丢失」路径是否必须补发终态信号：
+   *  forceSettle 只发 run 事件、不发 rpc agent_settled，缺这一步排队中的自动化步骤会永挂。 */
+  held?: boolean;
+  /** 纠正回合启动哨兵：纠正被运行时吞掉（无回合也无报错）时按超时失败收口。 */
+  timer?: ReturnType<typeof setTimeout>;
+  /** 纠正失败收口后不自动派发排队追问：失败原因必须留在用户面前，队列保留给用户处置。 */
+  suppressDeferred?: boolean;
+}
+type WorkflowGuardOutcome = 'none' | 'corrected' | 'escalated';
+
+interface Running { projectOverride?: boolean; workflowScript?: WorkflowScriptGuardState; pairInvalidated?: boolean; pairStop?: Promise<unknown>; firstPromptSending?: boolean; modelRefreshReady?: boolean; modelRefreshRevision?: number; modelRefreshDone?: number; modelRefreshTask?: Promise<PiModelRefresh>; modelRefreshWork?: ModelRefreshWork; modelRefreshUncertain?: boolean; modelSwitching?: number; recheckTimer?: ReturnType<typeof setTimeout>; stopQueueSnapshot?: QueuedInput[]; settlement?: { token: string; timer: ReturnType<typeof setTimeout> }; activity: number; /** 假 running 自愈用：全部 pi 事件计数与最近事件时刻 */ eventCount: number; lastEventAt: number; verifying?: boolean; promptSequence: number; retryUncertain: boolean; stopUnconfirmed: boolean; retry: RetryGroups; retryReady: boolean; retryEntryId?: string; deferredQueue: QueuedInput[]; stopEpoch: number; policyReady: boolean; client: PiRpcClient; view: PiRun; input: { cwd: string; trustProject: boolean; permission: AccessMode; executionMode?: Exclude<AccessMode, 'plan'>; file: string; origin: string; sidecarOf?: string; systemPrompt?: string; tools?: string[]; model?: string; orchestrator?: OrchestratorPair }; /** Orchestrator 编排：配对、状态机、当前任务与本回合清单工具计数。 */ orchestrator?: { machine: OrchestratorMachine; taskId?: string; planToolCalls: number; answeredToolCallId?: string; dispatching?: boolean; userMode: AccessMode; awaitingRevision?: number; ended?: boolean; turnError?: string }; dialogs: Map<string, { timer?: ReturnType<typeof setTimeout>; method: string; request: PiUiRequest }>; /** 第三方 ask 插件在供题（desktop-ask 未随会话加载）——事件层把其原生问卷桥接成桌面卡片。 */ thirdPartyAsk: boolean; /** 输出速度采样器（当前连接内有效完成调用；launch 新建 → 断开/重连从零，历史不回推）。 */ outputPerformance: OutputPerformanceTracker; /** tool_execution_start 暂存的问卷入参：首个原生 UI 请求到达即消费；校验失败直接 end 时由 end 清理。 */ pendingAskArgs?: { toolCallId: string; questions: AskBridgeQuestion[] }; /** 活动问卷桥：卡片已下发，后续原生请求按 plan 自动应答。 */ askBridge?: AskBridgeState; queueImages: StagedQueueImage[] }
 
 function samePair(a: OrchestratorPair, b: OrchestratorPair): boolean {
   return a.reworkLimit === b.reworkLimit && (['planner', 'executor'] as const).every(role =>
@@ -80,6 +102,9 @@ function samePair(a: OrchestratorPair, b: OrchestratorPair): boolean {
 }
 
 export class PiBackend {
+  private workflowGuardSeq = 0;
+  /** 纠正回合启动哨兵超时；测试可调短（真实纠正回合应在数秒内开始）。 */
+  private workflowGuardTimeoutMs = 20_000;
   private active = new Map<string, Running>();
   private watchdog: ReturnType<typeof setInterval> | undefined;
   private subagentTimer?: ReturnType<typeof setInterval>;
@@ -249,8 +274,23 @@ export class PiBackend {
       // need a resumable empty history before ensure returns; main sessions stay lazy.
       if (input.sidecarOf !== undefined) fs.writeFileSync(file, JSON.stringify({ type: 'session', version: 3, id, timestamp: new Date().toISOString(), cwd }) + '\n', { flag: 'wx', mode: 0o600 });
     }
+    // 编排配对跨重启保持：曾被开启编排的会话（落盘标记）在重连未显式带 pair/模型时，自动重挂当前生效配对
+    // （项目覆盖 > 全局；checkProjectPair 要求与当前配置一致，所以不用旧快照）。当前无配对配置时不重挂。
+    let restoredOrchestrator = false;
+    if (input.sourceKey && !input.orchestrator && !input.model && input.sidecarOf === undefined && this.dataDir && readSessionOrchestratorFlag(this.dataDir, fileKey(file))) {
+      const effective = this.projectPairFor(cwd!) ?? undefined;
+      if (effective) { input = { ...input, orchestrator: effective }; restoredOrchestrator = true; }
+    }
     if (firstPromptModel) this.firstPromptModels.set(fileKey(file), firstPromptModel);
-    return this.launch({ cwd, file, origin, sidecarOf: input.sidecarOf, trustProject: input.trustProject, permission: input.permission, executionMode: input.executionMode, systemPrompt: input.systemPrompt, tools: input.tools, model: input.model, orchestrator: input.orchestrator });
+    const launched = await this.launch({ cwd, file, origin, sidecarOf: input.sidecarOf, trustProject: input.trustProject, permission: input.permission, executionMode: input.executionMode, systemPrompt: input.systemPrompt, tools: input.tools, model: input.model, orchestrator: input.orchestrator });
+    if (restoredOrchestrator) {
+      // launch 返回时模型表已就绪，立即把运行模型切到 planner；失败不阻塞连接（首条消息 begin 会重试 applyRole）。
+      const internal = this.active.get(launched.key);
+      if (internal?.orchestrator) { try { await this.applyRole(internal, 'planner'); } catch { /* 首回合开始时会再切 */ } }
+      const current = this.runs().find(r => r.key === launched.key);
+      if (current) return current;
+    }
+    return launched;
   }
   private compactionStarts = new WeakMap<Running, number>();
   private compactionAnchors = new WeakMap<Running, number>();
@@ -644,6 +684,9 @@ export class PiBackend {
           }
         }).catch(() => { /* 会话可能已关闭；下次打开补全面板时还会按需重拉 */ });
       }, 8000).unref();
+      if (input.orchestrator && this.dataDir && input.sidecarOf === undefined) {
+        try { writeSessionOrchestratorFlag(this.dataDir, fileKey(input.file), true); } catch { /* 落盘失败不影响已建立的会话 */ }
+      }
       return { ...view };
     } catch (err) {
       // 首帧（含重试）超时仍失败：红条要能区分「真的坏了」与「太大/太慢」。
@@ -720,19 +763,30 @@ export class PiBackend {
       if (Number.isFinite(ts) && ts > (run.view.timing?.startedAt ?? 0) && ts <= endedAt) endedAt = ts;
     } catch { /* owner 读不可用时退回当前时刻（fail closed，不伪造时间戳）。 */ }
     if (!current()) return;
+    // 结算保持（hold）：纠正命中时不收口——保持 running、计时延续，把结算权交给纠正回合。
+    // 否则宿主会在纠正返回前广播「完成」，自动化/通知/移动端全部提前收尾（实测两步工作流
+    // 的第二步在纠正回合尚未开始时就被投递，第一步被误判成功）。
+    // 必须在守卫之前取：escalated 分支会自己清掉 held，晚一步就读不到「本轮曾被扣下结算」这件事。
+    const wasHeld = !!run.workflowScript?.held;
+    const guard = this.workflowScriptGuard(run);
+    if (guard === 'corrected') return;
+    if (run.workflowScript) run.workflowScript.held = false;
     if (run.view.timing && run.view.timing.endedAt === undefined) run.view.timing = { ...run.view.timing, endedAt };
     run.view.queue = [...run.deferredQueue]; run.view.pending = run.deferredQueue.length; run.queueImages = [];
     run.view.status = 'idle';
     this.refreshRunningSubagents(key);
     this.refreshContextUsage(run);
     void this.flushPendingSwitches(key);
-    if (run.view.retryGroup?.phase === 'completed') this.dispatchDeferred(run);
+    if (guard === 'none' && !run.workflowScript?.suppressDeferred && run.view.retryGroup?.phase === 'completed') this.dispatchDeferred(run);
     this.emit({ type: 'run', run: { ...run.view } });
     // 与 agent_settled 同语义收尾（#243）：假 running 自愈把 run 拉直为 idle 后，编排状态机
     // 必须同步推进——否则任务 phase 永远非终态，扩展斜杠命令被 orchestratorBlocksSlash
     // 拦到用户手点停止为止（2026-12-21 实报：模型空闲 15 分钟后 /goal-resume 仍被拒）。
     // advanceOrchestrator 自带 stopEpoch/generation/dispatching 守卫，与正常结算同一入口。
-    if (run.orchestrator) void this.advanceOrchestrator(run);
+    if (run.orchestrator) void this.advanceOrchestrator(run, undefined, guard);
+    // 之前被守卫扣下的结算只能在这里补发：forceSettle 是「agent_settled 事件丢失」的收尾通道，
+    // 它只发 run 事件；不补一发终态信号，排队等待该回合的自动化步骤会永远停在 running。
+    if (wasHeld) this.emit({ type: 'rpc', key, generation, event: { type: 'agent_settled', source: 'desktop-force-settle' } });
   }
   private onEvent(run: Running, event: Record<string, any>) {
     if (this.active.get(run.view.key) !== run) return;
@@ -777,7 +831,10 @@ export class PiBackend {
         } catch { /* Malformed/stale receipts are never success. */ }
         return;
       }
-      if (req.method === 'setStatus' && req.statusKey === 'desktop-retry-ready' && req.statusText === generation) { run.retryReady = true; return; }
+      if (req.method === 'setStatus' && req.statusKey === 'desktop-retry-ready' && req.statusText === generation) {
+        run.retryReady = true;
+        return;
+      }
       if (req.method === 'setStatus' && req.statusKey === 'desktop-retry-settled') {
         try {
           const result = JSON.parse(String(req.statusText ?? ''));
@@ -811,6 +868,11 @@ export class PiBackend {
       (event.extensionPath === `command:desktop-retry-${generation}` || event.event === 'send_message')) {
       run.retry.fail(event.error || 'Desktop continuation failed');
     }
+    if (event.type === 'extension_error' && event.extensionPath === `command:desktop-retry-${generation}-workflow-script`) {
+      // 只有纠正仍在等待启动时才归因：用户停止/新任务之后的迟到错误不得伪造错误卡
+      // （stop()/prompt(startsGroup) 已整体重置 workflowScript，这里再兜一层时序）。
+      if (run.workflowScript?.pendingCorrection) void this.failWorkflowScriptCorrection(run, event.error || 'Desktop workflow-script correction failed');
+    }
     const orch = run.orchestrator;
     if (orch?.taskId) {
       if (event.type === 'agent_start') { orch.ended = false; orch.turnError = undefined; }
@@ -834,6 +896,47 @@ export class PiBackend {
         && run.orchestrator.machine.task(run.orchestrator.taskId ?? '')?.phase === 'planning'
         && !run.orchestrator.answeredToolCallId) {
         run.orchestrator.answeredToolCallId = event.toolCallId;
+      }
+    }
+    // 孤儿 workflow 脚本事件跟踪：
+    // 1) agent_start 复位本回合状态（保留 corrected，以便纠正回合再次贴脚本时升级报错）；
+    // 2) 本回合出现 subagent 工具错误时标记 errorSeen；
+    // 3) assistant 以 stop 正常收口时判定消息形状（仅在 errorSeen 或纠正回合内激活，避免误拦正常代码回答）。
+    if (event.type === 'agent_start' && run.workflowScript) {
+      const correctionStarting = !!run.workflowScript.pendingCorrection;
+      run.workflowScript.errorSeen = false;
+      run.workflowScript.candidate = false;
+      // 纠正回合启动只撤哨兵，不撤 corrected；否则同一回合后面的孤儿脚本会被
+      // 当作普通回复，stopReason=stop 正常结算并把自动化第二步提前派出去。
+      // 每个真实回合都要重新评估自己的 message_end；只在普通新回合清空纠正资格。
+      // 纠正回合本身保留 corrected，便于检测它再次只贴脚本；同时清 evaluated/last，
+      // 让这次结算重新判定而不是复用首次拦截的 cached 'corrected'。
+      run.workflowScript.evaluated = false;
+      run.workflowScript.last = undefined;
+      if (!correctionStarting) {
+        run.workflowScript.corrected = false;
+        run.workflowScript.held = false;
+      }
+      if (run.workflowScript.timer) { clearTimeout(run.workflowScript.timer); run.workflowScript.timer = undefined; }
+      run.workflowScript.pendingCorrection = undefined; // 纠正回合已真实开始，哨兵退役
+    }
+    if (event.type === 'tool_execution_end' && event.toolName === 'subagent') {
+      // 只有 workflow 协议失败才武装守卫；后续一次成功调用说明模型已改用真实子代理，
+      // 立刻撤销资格（否则末条只是贴了段脚本作说明也会被误判为未交付）。
+      const g = this.wfGuard(run);
+      if ((event as any).isError) g.errorSeen = isWorkflowProtocolFailure(event.result);
+      else g.errorSeen = false;
+    }
+    if (event.type === 'message_end' && event.message?.role === 'assistant') {
+      const g = run.workflowScript;
+      if (g) {
+        if (event.message.stopReason === 'stop') {
+          g.candidate = (g.errorSeen || g.corrected) && isOrphanWorkflowScriptMessage(event.message);
+        } else {
+          // 非正常收口（error/aborted/length/toolUse）不构成交付，顺手清掉过期候选：
+          // 截断回合的正文本身不完整，按未收口交给既有中止/重试语义，守卫不插手。
+          g.candidate = false;
+        }
       }
     }
     if (['agent_start', 'message_start', 'auto_retry_start', 'agent_settled'].includes(event.type)) ++run.activity;
@@ -912,6 +1015,7 @@ export class PiBackend {
         })();
       }
     }
+    let workflowHold = false;
     if (event.type === 'agent_settled') {
       this.clearDialogs(run);
       if (!run.stopUnconfirmed) {
@@ -941,17 +1045,24 @@ export class PiBackend {
           })();
         }
       } else {
-        if (run.view.timing) run.view.timing = { ...run.view.timing, endedAt: Date.now() };
-        if (run.view.status !== 'stopping' && !run.stopUnconfirmed) { run.view.status = 'idle'; this.refreshRunningSubagents(key); }
-        this.refreshContextUsage(run);
-        void this.flushPendingSwitches(key);
-        if (run.orchestrator) void this.advanceOrchestrator(run);
-        if (run.view.retryGroup?.phase === 'completed') this.dispatchDeferred(run);
+        const guard = this.workflowScriptGuard(run);
+        if (guard === 'corrected') {
+          // 结算保持（同 forceSettle）：纠正回合接管，本轮不收口、不派发排队追问。
+          workflowHold = true;
+        } else {
+          if (run.workflowScript) run.workflowScript.held = false; // 真实结算照常外发，保持结束
+          if (run.view.timing) run.view.timing = { ...run.view.timing, endedAt: Date.now() };
+          if (run.view.status !== 'stopping' && !run.stopUnconfirmed) { run.view.status = 'idle'; this.refreshRunningSubagents(key); }
+          this.refreshContextUsage(run);
+          void this.flushPendingSwitches(key);
+          if (guard === 'none' && !run.workflowScript?.suppressDeferred && run.view.retryGroup?.phase === 'completed') this.dispatchDeferred(run);
+        }
+        if (run.orchestrator) void this.advanceOrchestrator(run, undefined, guard);
       }
     }
     // 一次模型调用刚结束、下一次尚未开始：挂起的模型/思考切换在这里下发，并顺带刷新上下文占用。
     if (event.type === 'message_end' && event.message?.role === 'assistant' && event.message?.stopReason !== 'error' && event.message?.stopReason !== 'aborted') { void this.flushPendingSwitches(key); this.refreshContextUsage(run); }
-    if (event.type === 'message_end' && event.message?.role === 'assistant' && event.message?.stopReason !== 'error' && event.message?.stopReason !== 'aborted' && event.message?.content?.some((c: any) => c.type === 'text' && c.text?.trim()) && run.view.accessMode === 'plan') run.view.planReady = true;
+    if (event.type === 'message_end' && event.message?.role === 'assistant' && event.message?.stopReason !== 'error' && event.message?.stopReason !== 'aborted' && !run.workflowScript?.candidate && event.message?.content?.some((c: any) => c.type === 'text' && c.text?.trim()) && run.view.accessMode === 'plan') run.view.planReady = true;
     if (event.type === 'queue_update' && !run.stopUnconfirmed) {
       const prev = (run.view.queue ?? []).slice(0, (run.view.queue?.length ?? 0) - run.deferredQueue.length);
       const usedPrev = new Set<number>(), usedStaged = new Set<number>();
@@ -1018,7 +1129,9 @@ export class PiBackend {
     }
     // Preserve the CLI boundary for diagnostics without advertising a final Desktop
     // settlement to automation/notifications while an outer retry is pending.
-    this.emit({ type: 'rpc', key, generation, event: intermediateSettlement ? { type: 'desktop_retry_group_wait', retryGroup: run.view.retryGroup } : event });
+    // 纠正保持期的结算以「中间态」形状转发：自动化不认作步骤完成、徽标/移动端不报完结，
+    // 渲染层照常退休本轮工具步骤并刷新历史（desktop_retry_group_wait 的既有语义）。
+    this.emit({ type: 'rpc', key, generation, event: intermediateSettlement || workflowHold ? { type: 'desktop_retry_group_wait', retryGroup: run.view.retryGroup } : event });
     // message_update / tool_execution_update 逐 delta 到达（每秒几十个），上面的分支
     // 不会在它们上改 view；逐条重发完整 run 视图只会让渲染层每秒白渲染几十次。
     if (event.type !== 'message_update' && event.type !== 'tool_execution_update') this.emit({ type: 'run', run: { ...run.view } });
@@ -1166,7 +1279,7 @@ export class PiBackend {
       return;
     }
     const startsGroup = run.view.status === 'idle';
-    if (startsGroup) { ++run.promptSequence; run.retryEntryId = undefined; run.retry.begin(); run.view.error = undefined; }
+    if (startsGroup) { ++run.promptSequence; run.retryEntryId = undefined; run.workflowScript = undefined; run.retry.begin(); run.view.error = undefined; }
     // Orchestrator：空闲时的用户发送开启新任务，首回合固定由规划者处理（纯问答也只走规划者）。
     // 例外：扩展命令（如 pi-goal-x 的 /goal）——它自管回合流（sendUserMessage 起引导式回合），
     // 内核回 disposition='handled' 且不由本条 prompt 产生正常回合。若仍 begin，不产生回合的
@@ -1336,6 +1449,7 @@ export class PiBackend {
       if (this.dataDir && typeof next === 'string' && next && canonical(next) !== canonical(run.input.file)) {
         saveContinuations(this.dataDir, recordContinuation(loadContinuations(this.dataDir), run.input.file, next));
         // 二次编辑重发必须喂链尾（否则 record 会用过期链头产生断链映射）。
+        if (readSessionOrchestratorFlag(this.dataDir, fileKey(run.input.file))) writeSessionOrchestratorFlag(this.dataDir, fileKey(canonical(next)), true);
         run.input.file = canonical(next);
         run.view.historyKey = fileKey(run.input.file);
         this.onContinuation?.(key, fileKey(run.input.file));
@@ -1349,7 +1463,7 @@ export class PiBackend {
     const run = this.get(key);
     const stopEpoch = ++run.stopEpoch;
     this.clearSettlement(run);
-    run.retry.cancel(); run.retryEntryId = undefined; // cancel timer before the first RPC/await
+    run.retry.cancel(); run.retryEntryId = undefined; run.workflowScript = undefined; // cancel timer before the first RPC/await
     run.stopUnconfirmed = true;
     if (run.orchestrator?.taskId) { run.orchestrator.awaitingRevision = undefined; run.view.planReady = false; run.orchestrator.machine.cancel(run.orchestrator.taskId); this.emitOrchestrator(run); }
     run.outputPerformance.clear(); // abort：中止路径可能没有 message_end，未决采样不能悬空到下一轮
@@ -1719,10 +1833,156 @@ export class PiBackend {
     await this.applyModel(run, model.provider, model.modelId);
     if (model.thinkingLevel) await this.applyThinking(run, model.thinkingLevel);
   }
-  private async advanceOrchestrator(run: Running, approval?: { feedback?: string }) {
+  private wfGuard(run: Running): WorkflowScriptGuardState {
+    return (run.workflowScript ??= { errorSeen: false, candidate: false, corrected: false, evaluated: false });
+  }
+
+  /** 孤儿 workflow 脚本结算守卫：同一回合（forceSettle 与 agent_settled）幂等只判定一次。
+   *  首次命中 → 下发一次隐藏纠正指令并返回 'corrected'：调用方必须保持结算（hold），
+   *  把结算权交给纠正回合——纠正回合收口时本守卫判定 'none'，流水线照常推进；
+   *  纠正回合仍命中 → 升级为明确错误卡，返回 'escalated'（脚本从未执行）；
+   *  未命中 → 恢复纠正预算并退役哨兵，返回 'none'。 */
+  private workflowScriptGuard(run: Running): WorkflowGuardOutcome {
+    if (run.view.status === 'stopping' || run.stopUnconfirmed) return 'none';
+    const g = run.workflowScript;
+    if (!g) return 'none';
+    if (g.evaluated) return g.last ?? 'none';
+    g.evaluated = true;
+    if (!g.candidate) {
+      g.corrected = false;
+      g.last = 'none';
+      if (g.timer) { clearTimeout(g.timer); g.timer = undefined; }
+      g.pendingCorrection = undefined;
+      return 'none';
+    }
+    g.candidate = false;
+    run.view.planReady = false;
+    if (g.corrected) {
+      g.corrected = false;
+      g.last = 'escalated';
+      g.held = false;
+      run.view.error = ORPHAN_WORKFLOW_SCRIPT_ERROR;
+      // 错误必须先于完成判定外发：调用方随后会把本轮结算转发给自动化/通知，
+      // 谁先看到「完成」谁就把这次未交付记成成功（实测两步工作流复现）。
+      this.emit({ type: 'run', run: { ...run.view } });
+      return 'escalated';
+    }
+    g.corrected = true;
+    g.last = 'corrected';
+    g.held = true;
+    const token = `${run.view.generation}:${++this.workflowGuardSeq}`;
+    // 派发动作推到微任务：守卫是在结算处理的中途被调用的，若同步失败收口（如桥未就绪），
+    // 失败信号会抢在调用方的「本轮结算已扣下」事件之前外发，下游看到的是倒序状态。
+    g.pendingCorrection = token;
+    const guardEpoch = run.stopEpoch;
+    g.timer = setTimeout(() => {
+      // 纠正被运行时吞掉（无回合、无报错）时唯一兜底：按超时失败收口，绝不悬挂。
+      if (this.active.get(run.view.key) !== run || run.stopEpoch !== guardEpoch) return;
+      if (run.workflowScript?.pendingCorrection !== token) return;
+      void this.failWorkflowScriptCorrection(run, `纠正回合未在 ${this.workflowGuardTimeoutMs}ms 内开始`);
+    }, this.workflowGuardTimeoutMs);
+    g.timer.unref?.();
+    queueMicrotask(() => { void this.dispatchWorkflowScriptCorrection(run, token); });
+    return 'corrected';
+  }
+
+  private async dispatchWorkflowScriptCorrection(run: Running, token: string): Promise<void> {
+    const key = run.view.key, epoch = run.stopEpoch, generation = run.view.generation;
+    if (this.active.get(key) !== run || run.stopEpoch !== epoch || run.view.generation !== generation
+      || run.view.status === 'stopping' || run.stopUnconfirmed) return;
+    // 内部命令由 retry-continuation 扩展注册。桥没就绪时这条 /desktop-retry-… 不会被识别，
+    // pi 会把它当成普通用户输入喂给模型（既泄露内部指令、又等于凭空多跑一轮），必须先拒。
+    if (!run.retryReady) {
+      await this.failWorkflowScriptCorrection(run, '运行时未就绪（缺少安全续接扩展），未自动纠正');
+      return;
+    }
+    try {
+      ++run.promptSequence;
+      run.retryEntryId = undefined;
+      run.retry.begin();
+      const payload = { generation, sessionFile: run.input.file, token, content: ORPHAN_WORKFLOW_SCRIPT_CORRECTION };
+      await run.client.request('prompt', { message: `/desktop-retry-${generation}-workflow-script ${JSON.stringify(payload)}` }, 10_000);
+    } catch (error) {
+      if (this.active.get(key) !== run || run.stopEpoch !== epoch || run.view.generation !== generation) return;
+      // 回执失败必须仍属于「尚未启动的那次纠正」：纠正回合已经跑起来了（agent_start 会清
+      // pendingCorrection），迟到的超时/拒绝不能再把正常回合判死。
+      if (run.workflowScript?.pendingCorrection !== token) return;
+      await this.failWorkflowScriptCorrection(run, String((error as Error).message || error));
+    }
+  }
+
+  private async failWorkflowScriptCorrection(run: Running, detail: string): Promise<void> {
+    const key = run.view.key, epoch = run.stopEpoch;
+    if (this.active.get(key) !== run) return;
+    const g = run.workflowScript;
+    if (g?.timer) { clearTimeout(g.timer); g.timer = undefined; }
+    if (g) {
+      g.pendingCorrection = undefined;
+      g.corrected = false;
+      g.candidate = false;
+      g.last = 'escalated';
+      g.suppressDeferred = true; // 失败收口不自动派发排队追问：原因留在用户面前，队列保留给用户
+    }
+    run.view.planReady = false;
+    run.view.error = `${ORPHAN_WORKFLOW_SCRIPT_ERROR}（自动纠正失败：${detail}）`;
+    // 本回合以「失败收口」终结：状态机与编排任务先落终态，再广播。
+    // 守卫缓存必须失效——否则随后补发的合成结算会读到缓存的 'corrected' 再次保持。
+    if (g) { g.evaluated = false; g.last = undefined; g.held = false; }
+    if (run.orchestrator?.taskId) {
+      run.orchestrator.planToolCalls = 0;
+      run.orchestrator.answeredToolCallId = undefined;
+      run.orchestrator.awaitingRevision = undefined;
+      run.orchestrator.machine.cancel(run.orchestrator.taskId);
+      // 权限恢复失败不得吞掉收口：错误卡与取消状态必须照常广播，且把没恢复成功这件事告诉用户
+      // （恢复可由用户稍后手动完成，静默失败会让人以为已回到原模式）。
+      try { await this.setEffectiveMode(key, run.orchestrator.userMode); } catch (error) {
+        run.view.error = `${run.view.error}（访问模式未恢复：${String((error as Error).message || error)}）`;
+      }
+      if (this.active.get(key) !== run || run.stopEpoch !== epoch) return;
+      this.emitOrchestrator(run);
+    }
+    // 显式终态收口，不重入 onEvent 的 agent_settled 分支（那里的 orch.ended 消费闸门
+    // 只认真实回合结束，合成事件会被 early-return 吞掉，run 永远悬在 running）。
+    if (run.view.status === 'running' && !run.stopUnconfirmed && this.active.get(key) === run && run.stopEpoch === epoch) {
+      if (run.view.timing && run.view.timing.endedAt === undefined) run.view.timing = { ...run.view.timing, endedAt: Date.now() };
+      run.view.queue = [...run.deferredQueue]; run.view.pending = run.deferredQueue.length; run.queueImages = [];
+      run.view.status = 'idle';
+      this.refreshRunningSubagents(key);
+      this.refreshContextUsage(run);
+    }
+    // 错误必须先经 run 事件到达（自动化据此记录真实失败原因），再发结算信号：
+    // 挂起的自动化步骤以失败收尾，而不是被静默判成成功。
+    this.emit({ type: 'run', run: { ...run.view } });
+    this.emit({ type: 'rpc', key, generation: run.view.generation, event: { type: 'agent_settled', source: 'desktop-workflow-script-fail' } });
+  }
+
+  private async advanceOrchestrator(run: Running, approval?: { feedback?: string }, guard: WorkflowGuardOutcome = 'none') {
     const o = run.orchestrator; if (!o || !o.taskId || o.dispatching) return;
     const epoch = run.stopEpoch, generation = run.view.generation, taskId = o.taskId;
     const before = o.machine.task(taskId); if (!before || ['done', 'blocked', 'cancelled'].includes(before.phase)) { this.emitOrchestrator(run); return; }
+    // 孤儿 workflow 脚本拦截：纠正中暂停推进（保持当前 phase 等纠正回合）；升级失败取消任务并还原模式。
+    if (guard === 'corrected') {
+      o.answeredToolCallId = undefined;
+      run.view.planReady = false;
+      this.emitOrchestrator(run);
+      return;
+    }
+    if (guard === 'escalated') {
+      o.planToolCalls = 0;
+      o.answeredToolCallId = undefined;
+      o.awaitingRevision = undefined;
+      o.machine.cancel(taskId);
+      run.view.planReady = false;
+      try {
+        await this.setEffectiveMode(run.view.key, o.userMode);
+      } catch (error) {
+        // 模式没恢复也要照常收口，但原因必须可见。
+        run.view.error = `${run.view.error ?? ORPHAN_WORKFLOW_SCRIPT_ERROR}（访问模式未恢复：${String((error as Error).message || error)}）`;
+      }
+      if (this.active.get(run.view.key) !== run || run.stopEpoch !== epoch) return;
+      this.emitOrchestrator(run);
+      return;
+    }
     // 接管阶段的回合结算走专用护栏路径（不再进 reviewing 的修订/派发逻辑）。
     if (before.phase === 'diagnosing') {
       const settled = o.machine.recordTakeoverTurn(taskId, { planToolCalls: o.planToolCalls });
@@ -1920,6 +2180,7 @@ export class PiBackend {
       run.view.orchestratorPair = undefined;
       run.view.orchestrator = undefined;
       run.view.userMode = undefined;
+      if (this.dataDir) { try { writeSessionOrchestratorFlag(this.dataDir, fileKey(run.input.file), false); } catch { /* 内存已退出编排，不阻塞 */ } }
       this.emit({ type: 'run', run: { ...run.view } });
     }
     return { ...run.view };

@@ -3,14 +3,21 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+
 ## [Unreleased]
 
 ### English
 
+- Orchestrator sessions stay orchestrated after restarting Desktop. Previously, reopening an existing session after a restart brought it back as a normal session with whatever model pi defaulted to, not your configured planner — you had to re-enable Orchestrator from the model menu. A session that used Orchestrator now remembers that across restarts and reconnects with your current project (or global) orchestrator pair, with the planner model active right away. Switching the session back to a plain model still turns it off for good.
+- Orphaned subagent workflow scripts are no longer treated as a delivered answer. When a `subagent({ workflow: true })` call failed protocol validation and the model replied by printing only a ```js workflow``` script as plain text (without launching any subagent), Desktop used to accept the turn as finished — even closing an orchestrator task as done. Desktop now intercepts that settlement without executing the printed script, sends one bounded hidden correction asking the model to actually launch subagents, and if the model still prints an orphaned script, surfaces an explicit error stating that no subagents were started and cancels the orchestrator task instead of pretending the work succeeded.
+- Scheduled tasks and workflows no longer run ahead of that correction. The intercepted turn used to broadcast "finished" while the correction was still in flight, so a multi-step automation jumped to its next step and reported the failed step as successful; the run now stays active until the correction really settles, and if the correction is refused or never starts, the step fails with the actual reason and later steps are not dispatched. A settlement left over from the held turn can no longer finish the next queued step, and replayed historical errors no longer fail the step that is currently waiting.
 - A finished answer no longer talks to itself into a second reply. In an orchestrated session, once the planner had answered a plain question and declared it done, the tool result was fed back for one more model request. In one unusually long real session, that extra request treated an earlier image as current input, rewrote a task that was already finished, and appended an unrelated reply under the answer. Declaring "question answered" now closes that turn — including the case where the planner jotted a task checklist in the same reply — so the answer you saw stays the last word. Queued follow-up questions are still delivered normally, and a stray declaration in a later working round no longer cuts that round short. A declaration raised from inside a nested tool call (for example a codemode script calling it on the planner's behalf) is ignored as well, so an inner call can never close the outer batch or skip plan approval.
 
 ### 中文
 
+- 编排会话重启 Desktop 后仍是编排会话。此前重启后打开既有会话，会以普通会话连接，模型变成 pi 默认的模型而不是配对里的 planner——需要手动在模型菜单重新开启 Orchestrator。现在开启过编排的会话会跨重启记住这一状态：重连时自动重挂当前的配对（项目覆盖优先于全局，与实时配置保持一致），并立即切到 planner 模型。手动切回普通模型则仍然会彻底退出编排。
+- 孤儿 subagent workflow 脚本不再被当作已完成交付。以前当模型调用 `subagent({ workflow: true })` 触发协议校验失败、随后只在回复正文打印一段 ```js workflow``` 代码（并未真正发起任何子代理）并结束回合时，Desktop 会把它当成正常回复收口，甚至把编排任务判为完成。现在 Desktop 会在结算时拦下该回合（绝不执行正文里的脚本），先下发一次有界隐藏纠正要求模型真正发起子代理；若纠正回合仍然只打印脚本，则明确报错提示「子代理未启动、脚本不会被执行」，并取消编排任务，不再假装任务已交付。
+- 定时任务与工作流不再抢在纠正之前继续。被拦下的回合一度会在纠正还没返回时就广播「已完成」，导致多步骤自动化跳到下一步、并把失败步骤记成成功；现在会话会保持运行直到纠正真正收口，若纠正被拒绝或始终没开始，则该步骤带着真实原因失败，后续步骤不再投递。 被扣下回合遗留的迟到结算不再替下一步收尾，重放的历史错误也不会让正在等待的步骤失败。
 - 回答完毕后不再“自己接着说话”。编排会话里，规划者答完一个普通问题并声明已答完后，工具结果会再触发一次模型请求。一次超长真实会话中，这轮多余请求把较早的图片当成当前输入，重写已经完成的任务，并在答案后面补了一段无关回复。现在声明「问题已答完」会收口这一回合——包括规划者同回合顺手记了任务清单的情况——你看到的答案就是最后一句；排队发送的追问仍会正常送达；后续工作回合里误调该声明，也不会再把那一回合提前掐断。由嵌套工具调用内部发出的声明（例如 codemode 脚本代规划者调用）同样不生效——内层调用不能替外层批次收口，也不能跳过计划审批。
 
 ## [0.1.76] - 2026-12-22
@@ -22,6 +29,7 @@ README 只保留最近版本摘要；本文件为完整记录。
 ### 中文
 
 - 内置 pi 升级到 **1.11.0**，同时支持本机 **1.11.x** 版本。上游 1.11.0 主要变化：新增 Claude Opus 5.6 / Sonnet 5.6 与 Gemini Helium 模型，`models.json` 支持声明决策/图像模型；修复文件工具吞掉路径开头的 `@` 或改写文件名中的 Unicode 空格问题；长对话流式渲染占用 CPU 大幅降低，会话压缩后顶部会提示更早消息已并入下方摘要；修复模型列表跨供应商误显无权限模型、Windows 下工具每次执行重复查找 shell 带来的百毫秒级延迟。
+
 
 ## [0.1.75] - 2026-12-21
 
