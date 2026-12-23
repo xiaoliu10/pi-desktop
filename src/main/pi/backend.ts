@@ -94,7 +94,7 @@ interface WorkflowScriptGuardState {
 }
 type WorkflowGuardOutcome = 'none' | 'corrected' | 'escalated';
 
-interface Running { projectOverride?: boolean; workflowScript?: WorkflowScriptGuardState; pairInvalidated?: boolean; pairStop?: Promise<unknown>; firstPromptSending?: boolean; modelRefreshReady?: boolean; modelRefreshRevision?: number; modelRefreshDone?: number; modelRefreshTask?: Promise<PiModelRefresh>; modelRefreshWork?: ModelRefreshWork; modelRefreshUncertain?: boolean; modelSwitching?: number; recheckTimer?: ReturnType<typeof setTimeout>; stopQueueSnapshot?: QueuedInput[]; settlement?: { token: string; timer: ReturnType<typeof setTimeout> }; activity: number; /** 假 running 自愈用：全部 pi 事件计数与最近事件时刻 */ eventCount: number; lastEventAt: number; verifying?: boolean; promptSequence: number; retryUncertain: boolean; stopUnconfirmed: boolean; retry: RetryGroups; retryReady: boolean; retryEntryId?: string; deferredQueue: QueuedInput[]; stopEpoch: number; policyReady: boolean; client: PiRpcClient; view: PiRun; input: { cwd: string; trustProject: boolean; permission: AccessMode; executionMode?: Exclude<AccessMode, 'plan'>; file: string; origin: string; sidecarOf?: string; systemPrompt?: string; tools?: string[]; model?: string; orchestrator?: OrchestratorPair }; /** Orchestrator 编排：配对、状态机、当前任务与本回合清单工具计数。 */ orchestrator?: { machine: OrchestratorMachine; taskId?: string; planToolCalls: number; answered?: boolean; dispatching?: boolean; userMode: AccessMode; awaitingRevision?: number; ended?: boolean; turnError?: string }; dialogs: Map<string, { timer?: ReturnType<typeof setTimeout>; method: string; request: PiUiRequest }>; /** 第三方 ask 插件在供题（desktop-ask 未随会话加载）——事件层把其原生问卷桥接成桌面卡片。 */ thirdPartyAsk: boolean; /** 输出速度采样器（当前连接内有效完成调用；launch 新建 → 断开/重连从零，历史不回推）。 */ outputPerformance: OutputPerformanceTracker; /** tool_execution_start 暂存的问卷入参：首个原生 UI 请求到达即消费；校验失败直接 end 时由 end 清理。 */ pendingAskArgs?: { toolCallId: string; questions: AskBridgeQuestion[] }; /** 活动问卷桥：卡片已下发，后续原生请求按 plan 自动应答。 */ askBridge?: AskBridgeState; queueImages: StagedQueueImage[] }
+interface Running { projectOverride?: boolean; workflowScript?: WorkflowScriptGuardState; pairInvalidated?: boolean; pairStop?: Promise<unknown>; firstPromptSending?: boolean; modelRefreshReady?: boolean; modelRefreshRevision?: number; modelRefreshDone?: number; modelRefreshTask?: Promise<PiModelRefresh>; modelRefreshWork?: ModelRefreshWork; modelRefreshUncertain?: boolean; modelSwitching?: number; recheckTimer?: ReturnType<typeof setTimeout>; stopQueueSnapshot?: QueuedInput[]; settlement?: { token: string; timer: ReturnType<typeof setTimeout> }; activity: number; /** 假 running 自愈用：全部 pi 事件计数与最近事件时刻 */ eventCount: number; lastEventAt: number; verifying?: boolean; promptSequence: number; retryUncertain: boolean; stopUnconfirmed: boolean; retry: RetryGroups; retryReady: boolean; retryEntryId?: string; deferredQueue: QueuedInput[]; stopEpoch: number; policyReady: boolean; client: PiRpcClient; view: PiRun; input: { cwd: string; trustProject: boolean; permission: AccessMode; executionMode?: Exclude<AccessMode, 'plan'>; file: string; origin: string; sidecarOf?: string; systemPrompt?: string; tools?: string[]; model?: string; orchestrator?: OrchestratorPair }; /** Orchestrator 编排：配对、状态机、当前任务与本回合清单工具计数。 */ orchestrator?: { machine: OrchestratorMachine; taskId?: string; planToolCalls: number; answeredToolCallId?: string; dispatching?: boolean; userMode: AccessMode; awaitingRevision?: number; ended?: boolean; turnError?: string }; dialogs: Map<string, { timer?: ReturnType<typeof setTimeout>; method: string; request: PiUiRequest }>; /** 第三方 ask 插件在供题（desktop-ask 未随会话加载）——事件层把其原生问卷桥接成桌面卡片。 */ thirdPartyAsk: boolean; /** 输出速度采样器（当前连接内有效完成调用；launch 新建 → 断开/重连从零，历史不回推）。 */ outputPerformance: OutputPerformanceTracker; /** tool_execution_start 暂存的问卷入参：首个原生 UI 请求到达即消费；校验失败直接 end 时由 end 清理。 */ pendingAskArgs?: { toolCallId: string; questions: AskBridgeQuestion[] }; /** 活动问卷桥：卡片已下发，后续原生请求按 plan 自动应答。 */ askBridge?: AskBridgeState; queueImages: StagedQueueImage[] }
 
 function samePair(a: OrchestratorPair, b: OrchestratorPair): boolean {
   return a.reworkLimit === b.reworkLimit && (['planner', 'executor'] as const).every(role =>
@@ -888,8 +888,15 @@ export class PiBackend {
       }
     }
     if (event.type === 'tool_execution_end' && run.orchestrator && !(event as any).isError) {
+      // 答完声明只在「用户提问开启的规划回合」里成立：嵌套调用（ctx.executeTool / codemode
+      // 内部）也带 tool_execution_end 与 parentToolCallId，不是模型直接发起的声明，一律忽略；
+      // 阶段判定再挡掉执行/复核/接管/结论回合里的误调，避免把编排续跑当成「问题已答完」。
       if (event.toolName === PLAN_TOOL_NAME) run.orchestrator.planToolCalls += 1;
-      else if (event.toolName === ANSWER_TOOL_NAME) run.orchestrator.answered = true;
+      else if (event.toolName === ANSWER_TOOL_NAME
+        && run.orchestrator.machine.task(run.orchestrator.taskId ?? '')?.phase === 'planning'
+        && !run.orchestrator.answeredToolCallId) {
+        run.orchestrator.answeredToolCallId = event.toolCallId;
+      }
     }
     // 孤儿 workflow 脚本事件跟踪：
     // 1) agent_start 复位本回合状态（保留 corrected，以便纠正回合再次贴脚本时升级报错）；
@@ -1289,7 +1296,7 @@ export class PiBackend {
         if (this.active.get(key) !== run || run.stopEpoch !== epoch) throw new Error('编排任务已停止');
       }
       const task = run.orchestrator.machine.begin(`${run.view.key}-${run.promptSequence}`);
-      run.orchestrator.taskId = task.taskId; run.orchestrator.planToolCalls = 0; run.orchestrator.dispatching = false;
+      run.orchestrator.taskId = task.taskId; run.orchestrator.planToolCalls = 0; run.orchestrator.answeredToolCallId = undefined; run.orchestrator.dispatching = false;
       try {
         await this.applyRole(run, 'planner');
       } catch (error) {
@@ -1923,7 +1930,7 @@ export class PiBackend {
     if (g) { g.evaluated = false; g.last = undefined; g.held = false; }
     if (run.orchestrator?.taskId) {
       run.orchestrator.planToolCalls = 0;
-      run.orchestrator.answered = false;
+      run.orchestrator.answeredToolCallId = undefined;
       run.orchestrator.awaitingRevision = undefined;
       run.orchestrator.machine.cancel(run.orchestrator.taskId);
       // 权限恢复失败不得吞掉收口：错误卡与取消状态必须照常广播，且把没恢复成功这件事告诉用户
@@ -1955,14 +1962,14 @@ export class PiBackend {
     const before = o.machine.task(taskId); if (!before || ['done', 'blocked', 'cancelled'].includes(before.phase)) { this.emitOrchestrator(run); return; }
     // 孤儿 workflow 脚本拦截：纠正中暂停推进（保持当前 phase 等纠正回合）；升级失败取消任务并还原模式。
     if (guard === 'corrected') {
-      o.answered = false;
+      o.answeredToolCallId = undefined;
       run.view.planReady = false;
       this.emitOrchestrator(run);
       return;
     }
     if (guard === 'escalated') {
       o.planToolCalls = 0;
-      o.answered = false;
+      o.answeredToolCallId = undefined;
       o.awaitingRevision = undefined;
       o.machine.cancel(taskId);
       run.view.planReady = false;
@@ -2017,14 +2024,19 @@ export class PiBackend {
       this.emitOrchestrator(run);
       return;
     }
-    if (o.userMode === 'plan' && before.activeRole === 'planner' && o.planToolCalls > 0 && !approval) {
+    // 「已答完」优先于计划审批：用户在计划模式下仍然要先看到答案。规划者同回合既写了
+    // 清单又声明答完时（R-plan-02 允许的「顺手记笔记」形状），旧行为先过这道审批门→
+    // 永远停在 planReady 等用户点「按计划执行」，而不是按 answered 收口（纯问答被卡死）。
+    const answered = before.phase === 'planning' && before.activeRole === 'planner'
+      && !!o.answeredToolCallId;
+    if (o.userMode === 'plan' && !answered && before.activeRole === 'planner' && o.planToolCalls > 0 && !approval) {
       o.awaitingRevision = before.planRevision + 1;
       run.view.planReady = true;
       this.emitOrchestrator(run);
       return;
     }
-    const next = o.machine.onSettled(taskId, { planToolCalls: o.planToolCalls, answered: o.answered });
-    o.planToolCalls = 0; o.answered = false;
+    const next = o.machine.onSettled(taskId, { planToolCalls: o.planToolCalls, answered });
+    o.planToolCalls = 0; o.answeredToolCallId = undefined;
     this.emitOrchestrator(run);
     if (!next || ['done', 'blocked', 'cancelled'].includes(next.phase)) {
       run.view.planReady = false;

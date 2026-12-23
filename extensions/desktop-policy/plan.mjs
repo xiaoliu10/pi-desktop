@@ -35,13 +35,93 @@ function builtinRegisterPlanTool(pi) {
 export const PLAN_TOOL_NAME = 'desktop_update_plan';
 /** 纯问答收口声明：规划者用它声明「用户的问题已经回答完，没有需要执行者实施的工作」。 */
 export const ANSWER_TOOL_NAME = 'desktop_answer_complete';
+
+/**
+ * 本会话是否开了双模型编排（backend 按 input.orchestrator 写入，进程生命周期内不变）。
+ * 早停只给编排会话用：desktop_answer_complete 的语义（「没有要执行的工作」）只在编排
+ * 相位里成立，普通会话里模型误调时不得硬截断用户的回合（改动前只是多一句确认文本）。
+ */
+const isOrchestratedSession = () => process.env.PI_DESKTOP_ORCHESTRATOR === '1';
+
+/** 编排续跑指令的自定义消息类型（backend 派发执行/复核/接管/结论回合时写入）。 */
+const ORCHESTRATOR_CONTINUE_TYPE = 'desktop-orchestrator-continue';
+
+/**
+ * 本回合是不是用户提问开启的（而不是编排续跑）。“纯问答收口”只对首回合规划成立：
+ * 执行者中途误调声明不能提前掉掉它的实施回合，复核/接管/结论回合同理。
+ * 从分支尾部往前找最近的「开回合者」：普通用户消息→是；编排续跑自定义消息→不是。
+ * 两者都没看到（转写不可读）按不允许处理：宁可退回旧行为（多发一次请求）也不误截断。
+ */
+function turnOpenedByUser(branch) {
+  for (let i = branch.length - 1; i >= 0; i -= 1) {
+    const entry = branch[i];
+    if (entry?.type === 'custom_message' && entry.customType === ORCHESTRATOR_CONTINUE_TYPE) return false;
+    if (entry?.type === 'message' && entry.message?.role === 'user') return true;
+  }
+  return false;
+}
+
+/**
+ * 该工具结果能否让本批提前收口：三个条件缺一不可。
+ *
+ * 1. 本回合由用户提问开启（见 turnOpenedByUser）。
+ * 2. 本次调用是模型直接发起的顶层调用（拒绝带 parentToolCallId 的嵌套结果）。
+ * 3. 发出这次调用的那条 assistant 消息里有答完声明：对清单调用要按 name 同批找到它，
+ *    所以声明与清单必须属于同一条消息（旧回合的声明不算）。
+ * 4. 那条消息已带非空正文——答案是用户已经看到的那段文字，工具后的请求除了误读没有产出。
+ *    无正文时模型还没回答，保留续跑让它把答案写出来。
+ *
+ * 为何不在工具定义里直接带 terminate：pi 只在「同批每个结果都为 terminate」时跳过续跑
+ * （shouldTerminateToolBatch），而清单工具生产上由 npm 包 @wengine-ai/pi-plan-tool 提供，
+ * 内置副本必须与它逐行一致。改事件监听器是可行且不改依赖的：agent-loop 在批次判定前
+ * 串行 await tool_execution_end（agent.js:440），事件里的 result 与 finalizedCalls 条目是
+ * 同一个对象引用，就地补标记能在判定前生效。
+ *
+ * 局限（如实记录，不粉饰）：「非空正文」只是「答案已交付」的弱代理——模型先写一句
+ * 前导语、打算下一轮再补止答时，也会被当成已回答而收口；因此工具描述把顺序要求说死：
+ * 先把完整答案写完，再作为最后一个动作声明。
+ */
+function closingDeclaration(ctx, toolCallId) {
+  if (!isOrchestratedSession()) return false;
+  try {
+    const branch = ctx?.sessionManager?.getBranch?.() ?? [];
+    if (!turnOpenedByUser(branch)) return false;
+    for (let i = branch.length - 1; i >= 0; i -= 1) {
+      const entry = branch[i];
+      if (entry?.type !== 'message' || entry.message?.role !== 'assistant') continue;
+      const parts = Array.isArray(entry.message.content) ? entry.message.content : [];
+      if (!parts.some(p => p?.type === 'toolCall' && p.id === toolCallId)) continue;
+      return parts.some(p => p?.type === 'toolCall' && p.name === ANSWER_TOOL_NAME)
+        && parts.some(p => p?.type === 'text' && String(p.text ?? '').trim().length > 0);
+    }
+  } catch { /* 转写不可读：保留工具后的续跑 */ }
+  return false;
+}
+
 /** 注册纯问答声明工具（无副作用，仅返回确认文本；编排器在 tool_execution_end 识别该工具名）。 */
 export function registerAnswerTool(pi) {
   pi.registerTool({
     name: ANSWER_TOOL_NAME, label: '声明问题已答完',
-    description: 'Declare that the user\'s question has been fully answered in your reply and there is NO work to hand off to an executor. Call it once right after answering a pure Q&A question — even if you also updated the task checklist for your own notes. Without this call an answered question may be dispatched as a task and the user will see a review report instead of your answer.',
+    description: 'Declare that the user\'s question has been fully answered in your reply and there is NO work to hand off to an executor. Call it once, as the last action of a reply that already contains the complete answer text; do not call it before answering, and do not batch it with tools whose results still need to be read back. Without this call an answered question may be dispatched as a task and the user will see a review report instead of your answer.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
-    async execute() { return { content: [{ type: 'text', text: '已声明：问题已答完，无需派发执行。' }], details: { answered: true } }; }
+    async execute() {
+      return { content: [{ type: 'text', text: '已声明：问题已答完，无需派发执行。' }], details: { answered: true } };
+    }
+  });
+
+  // 早停在事件里授权，而不是在工具定义里：同一批的清单调用必须一起拿到 terminate，
+  // 而清单工具由 npm 包提供（内置副本与之逐行一致，不得单方面改定义）。
+  // 时序成立的前提：agent-loop 在批次判定（shouldTerminateToolBatch）之前 await 完
+  // tool_execution_end，且事件里的 result 与 finalizedCalls 条目是同一对象引用。
+  pi.on('tool_execution_end', (event, ctx) => {
+    // 嵌套调用（ctx.executeTool / codemode 内部）也发这个事件并带 parentToolCallId
+    // （pi 1.11.0 nested-tool-calls.js:157 → agent-session.js:512 原样转发）；它不是模型
+    // 直接发起的声明，不得替外层批次收口。
+    if (event?.parentToolCallId) return;
+    if (event?.isError) return;
+    if (event?.toolName !== ANSWER_TOOL_NAME && event?.toolName !== PLAN_TOOL_NAME) return;
+    if (!closingDeclaration(ctx, event.toolCallId)) return;
+    if (event.result && typeof event.result === 'object') event.result.terminate = true;
   });
 }
 
