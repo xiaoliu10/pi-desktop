@@ -855,6 +855,7 @@
 - 兜底：无接收方（`BrowserPanel` 从未挂载、或 replica 单独渲染/测试环境）时退回系统浏览器，链接绝不「点了没反应」。
 - 非 `http(s)`（`file://` 交付文件等）行为不变：仍走 `openLocalFile`，右键不弹菜单。
 - 回归：`tests/chat-link-sidebar.browser.cjs`（真实浏览器：默认侧栏 / 不走 window.open / 右键菜单存在 / 菜单项走系统浏览器）；`tests/chat-link-click.browser.cjs` 守「无顶层导航」。
+- **菜单可读性**：右键菜单挂在 `.pireplica` 子树内，明暗两套主题下菜单文字与实际背景的 WCAG 对比度均 ≥ 4.5（R-render 域通用可读性，2026-12-23 用户实报暗色主题白底浅字 1.18:1 不可读）。改菜单宿主节点（`document.body` ↔ `.pireplica`）或颜色来源时必须同步本条；回归 `tests/linkmenu-contrast.browser.cjs`（明/暗双主题真实 computed 对比度 + 宿主断言）。
 
 **状态**：实现与真实浏览器验证通过，待发版验收。
 

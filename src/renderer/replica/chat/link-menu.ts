@@ -27,7 +27,11 @@ export function closeLinkMenu(): void {
 
 export function openLinkMenu({ x, y, url, zh }: MenuOptions): void {
   closeLinkMenu();
-  const host = document.body;
+  // 挂进 .pireplica 子树而不是 document.body：明暗主题的 --pi-text/--pi-bg 等变量都
+  // 定义在 .pireplica 作用域，挂在 body 上取不到，只能靠 CSS fallback——而单一 fallback
+  // 无法同时满足明暗两套主题（用户实报：菜单文字颜色太浅看不清）。挂进子树后变量天然可用。
+  // .pireplica 是 app 根节点（main.tsx createRoot 的 #root）；查不到时退回 body，行为同旧版。
+  const host = document.querySelector('.pireplica') ?? document.body;
   const menu = document.createElement('div');
   menu.className = 'pi-linkmenu';
   menu.setAttribute('role', 'menu');

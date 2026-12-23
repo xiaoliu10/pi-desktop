@@ -197,7 +197,7 @@
   border-radius: var(--pi-radius-lg);
   border: 1px solid var(--pi-border-strong, var(--pi-border));
   background: var(--pi-bubble-user);
-  color: inherit;
+  color: var(--pi-text, #1d1d1f);
   font: inherit;
   line-height: 1.5;
   outline: none;
@@ -429,7 +429,7 @@
   padding: 0;
   border: 0;
   background: none;
-  color: inherit;
+  color: var(--pi-text, #1d1d1f);
   font: inherit;
   text-align: inherit;
   cursor: pointer;
@@ -1540,11 +1540,15 @@
   padding: 4px;
   border-radius: 10px;
   border: 1px solid var(--pi-border, rgba(0,0,0,.12));
-  background: var(--pi-surface, #fff);
+  background: var(--pi-bg, #fff);
   box-shadow: 0 8px 24px rgba(0,0,0,.16);
   display: flex;
   flex-direction: column;
   gap: 2px;
+  /* 旧实现挂在 document.body 上、--pi-text/--pi-bg 等变量在 .pireplica 作用域取不到 →
+     color:inherit 落到 body 浅灰 + 白底 fallback，暗色主题下 1.18:1 完全不可读（用户实报）。
+     现在菜单挂进 .pireplica 子树，变量天然可用；fallback 只兜「找不到 .pireplica」的极端路径。 */
+  color: var(--pi-text, #1d1d1f);
 }
 .pi-linkmenu__item {
   appearance: none;
@@ -1559,7 +1563,7 @@
   cursor: pointer;
   white-space: nowrap;
 }
-.pi-linkmenu__item:hover { background: var(--pi-hover, rgba(0,0,0,.06)); }
+.pi-linkmenu__item:hover { background: var(--pi-bg-hover, rgba(0,0,0,.06)); }
 .pi-linkmenu__item--primary { font-weight: 500; }
 
 .pireplica .pi-orch { color: var(--pi-text-secondary); font-size: 12px; }

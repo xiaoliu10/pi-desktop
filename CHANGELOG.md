@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- The right-click menu for chat links is readable again in dark mode. The menu is rendered outside the themed subtree, inherited a light-gray text color and fell back to a white background, so on the dark theme the items were essentially invisible (contrast 1.18:1). It now renders inside the themed subtree and uses the theme's own text/surface variables — 16.1:1 in dark mode, 16.8:1 in light.
+
+### 中文
+
+- 聊天链接的右键菜单在暗色主题下重新可读了。此前菜单渲染在主题子树之外、继承浅灰文字并回落到白色背景，暗色主题下几乎看不见（对比度仅 1.18:1）。现在菜单渲染进主题子树并使用主题自己的文字/背景变量——暗色 16.1:1，亮色 16.8:1。
+
 ## [0.1.76] - 2026-12-22
 
 ### English
