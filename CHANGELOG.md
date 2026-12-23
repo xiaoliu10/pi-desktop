@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- A finished answer no longer talks to itself into a second reply. In an orchestrated session, once the planner had answered a plain question and declared it done, the tool result was fed back for one more model request. In long sessions that extra request could mistake an old attached image for the current message, rewrite a task that was already finished, and append an unrelated reply under your answer. Declaring "question answered" now closes the turn: the answer you saw stays the last word, and queued follow-up questions are still delivered normally.
+
+### 中文
+
+- 回答完毕后不再“自己接着说话”。编排会话里，规划者答完一个普通问题并声明已答完后，工具结果会再触发一次模型请求。长对话里这轮多余请求可能把一张旧图片误当成当前消息、重写已经完成的任务，并在你的回答后面补上一段不相干的回复。现在声明「问题已答完」会直接收口本回合：你看到的答案就是最后一句，而排队发送的追问仍会正常送达。
+
 ## [0.1.76] - 2026-12-22
 
 ### English

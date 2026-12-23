@@ -263,13 +263,14 @@
 - 阶段 ↔ 权限联动：执行阶段切回用户批准的执行权限，规划/复核/结论阶段回到只读 plan。
 - **结论收口（concluding 相位）**：复核通过（A 未改清单）→ 交接 `review-passed` 进入 `concluding`，由 A 在只读模式下按「直接回答用户最初的问题 + 关键证据，不输出验收表/复验过程，不调用工具」指令写结论；该回合结算即 `done`（交接 `concluded`），回合内再写清单不算修订、不得回到执行。模型服务侧回合序列为 A→B→A→A。
 - **纯问答显式声明**：规划者首回合回答完用户问题、没有要执行者实施的工作时，调用 `desktop_answer_complete`（无副作用，plan 模式白名单内）声明；即使同回合顺手更新了任务清单也立即 `done`（交接 `answered`），不派发 B、不进复核。
-- 回归：`tests/orchestrator-machine.test.ts`（相位与交接链）、`tests/orchestrator-integration.test.ts`（真实 bundled pi + 双模型：结论回合是最后一条且指令不含复核措辞；声明已答完零 B 请求）、`tests/orchestrator-final-answer.browser.cjs`（真实 Chromium：会话末尾是结论而非复核表，首答原位保留）。
+- **声明即收口回合**：发出声明的那条 assistant 消息已带正文时，该工具结果必须终止自动续跑（pi `terminate` 契约），不再向模型发第二轮请求。原因：长上下文（167k）+ 早期图片消息的会话里，这轮多余请求会把历史图片误当「本轮用户消息」，重写已完成旧计划再补一段无关回复（2026-12-23 会话 `e261204f` 实报）。正文缺失时保留续跑让模型把答案写出来；转写不可读同样保留（宁多一次请求也不丢回答）。同批既有清单调用时不终止（pi 要求同批每个结果都为 terminate），但编排器仍据 `answered` 收口，不派发 B。
+- 回归：`tests/orchestrator-machine.test.ts`（相位与交接链）、`tests/orchestrator-integration.test.ts`（真实 bundled pi + 双模型：结论回合是最后一条且指令不含复核措辞；声明已答完零 B 请求；正文+声明只发一次模型请求、无工具结果续跑，排队追问仍送达；同批清单不派发执行者）、`tests/plan-tool-provider.test.ts`（声明工具的 terminate 判定：有正文/无正文/空白正文/按调用 id 定位/转写不可用 fail-safe）、`tests/orchestrator-final-answer.browser.cjs`（真实 Chromium：会话末尾是结论而非复核表，首答原位保留）。
 
 - 已有普通会话空闲时可从模型菜单切入 Orchestrator。切换保留同一会话、历史、草稿与访问模式，下一次发送开始使用配对。
 
 **状态**：已接入新会话与已有空闲会话的模型菜单及设置页。规划者和执行者可分别选择模型及思考等级；草稿选择按项目保存。显式 plan 在每次交付新计划时等待当前任务与版本的批准。
 
-**上游依赖**：pi `set_model` RPC 不持久化为全局默认模型；`desktop_update_plan` 工具名。
+**上游依赖**：pi `set_model` RPC 不持久化为全局默认模型；`desktop_update_plan` 工具名；pi agent-loop 的工具批次 `terminate` 早停契约（同批每个工具结果都为 true 才跳过后续请求）。
 
 **回归触发**：改 `src/main/pi/orchestrator.ts`、`backend.ts` 的 `prompt/advanceOrchestrator/stop`；pi 结算事件语义变化；`tests/orchestrator-*.test.ts`。
 

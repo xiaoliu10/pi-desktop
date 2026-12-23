@@ -35,13 +35,42 @@ function builtinRegisterPlanTool(pi) {
 export const PLAN_TOOL_NAME = 'desktop_update_plan';
 /** 纯问答收口声明：规划者用它声明「用户的问题已经回答完，没有需要执行者实施的工作」。 */
 export const ANSWER_TOOL_NAME = 'desktop_answer_complete';
+
+/**
+ * 该声明能不能直接收口本回合：只有「发出这次调用的那条 assistant 消息已带正文」才成立。
+ *
+ * pi 把工具结果喂回模型是 agent-loop 的默认行为（`hasMoreToolCalls = !terminate`），而
+ * `terminate` 只在「同批每个工具结果都为 true」时生效（shouldTerminateToolBatch）。167k
+ * 长上下文 + 早期图片消息的会话里，这次多余请求会误把历史图片当成「本轮用户消息」，重写
+ * 已完成旧计划再补一段无关回复（2026-12-23 会话 e261204f 实报）。
+ *
+ * 有正文时答案是用户已经看到的那段文字，工具后的请求除了误读没有别的产出 → 终止。
+ * 无正文时模型还没回答，保留续跑让它把答案写出来；读不到转写同样保留（fail-safe，
+ * 宁多一次请求也不丢回答）。
+ */
+function declarationHasFinalText(ctx, toolCallId) {
+  try {
+    const branch = ctx?.sessionManager?.getBranch?.() ?? [];
+    for (let i = branch.length - 1; i >= 0; i -= 1) {
+      const entry = branch[i];
+      if (entry?.type !== 'message' || entry.message?.role !== 'assistant') continue;
+      const parts = Array.isArray(entry.message.content) ? entry.message.content : [];
+      if (!parts.some(p => p?.type === 'toolCall' && p.id === toolCallId)) continue;
+      return parts.some(p => p?.type === 'text' && String(p.text ?? '').trim().length > 0);
+    }
+  } catch { /* 转写不可读：按无正文处理，保留工具后的续跑 */ }
+  return false;
+}
+
 /** 注册纯问答声明工具（无副作用，仅返回确认文本；编排器在 tool_execution_end 识别该工具名）。 */
 export function registerAnswerTool(pi) {
   pi.registerTool({
     name: ANSWER_TOOL_NAME, label: '声明问题已答完',
     description: 'Declare that the user\'s question has been fully answered in your reply and there is NO work to hand off to an executor. Call it once right after answering a pure Q&A question — even if you also updated the task checklist for your own notes. Without this call an answered question may be dispatched as a task and the user will see a review report instead of your answer.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
-    async execute() { return { content: [{ type: 'text', text: '已声明：问题已答完，无需派发执行。' }], details: { answered: true } }; }
+    async execute(toolCallId, _args, _signal, _onUpdate, ctx) {
+      return { content: [{ type: 'text', text: '已声明：问题已答完，无需派发执行。' }], details: { answered: true }, terminate: declarationHasFinalText(ctx, toolCallId) };
+    }
   });
 }
 

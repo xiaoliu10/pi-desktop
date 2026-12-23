@@ -6,7 +6,7 @@ import { PiBackend } from '../src/main/pi/backend';
 import { SessionIndex } from '../src/main/pi/session-index';
 import { PiRpcClient } from '../src/main/pi/rpc-client';
 import { detectPlanPackage } from '../src/main/pi/plan-package';
-import { registerDesktopPlan, PLAN_TOOL_NAME } from '../extensions/desktop-policy/plan.mjs';
+import { registerDesktopPlan, registerAnswerTool, PLAN_TOOL_NAME, ANSWER_TOOL_NAME } from '../extensions/desktop-policy/plan.mjs';
 
 // v0.1.47 回归（用户实测「启动报错」）：desktop_update_plan 被双注册 →
 // pi 在扩展加载阶段抛同名冲突直接退出，每个会话都起不来，渲染层只剩
@@ -127,6 +127,63 @@ describe('registerDesktopPlan: 内置副本让位', () => {
     const { calls, pi } = fakePi([PLAN_TOOL_NAME]);
     registerDesktopPlan(pi);
     expect(calls).toEqual([]);
+  });
+});
+
+describe('registerAnswerTool: 纯问答声明的回合终止语义', () => {
+  /** 造一个只读到指定分支的扩展 ctx：工具只能靠转写判「本轮是否已给出正文」。 */
+  function ctxWith(branch: unknown[]) {
+    const tools: Array<{ name: string; execute: (...a: any[]) => Promise<any> }> = [];
+    registerAnswerTool({ registerTool: (t: any) => tools.push(t) } as any);
+    const tool = tools.find(t => t.name === ANSWER_TOOL_NAME)!;
+    return { tool, ctx: { sessionManager: { getBranch: () => branch } } };
+  }
+  const assistant = (id: string, content: unknown[]) => ({ type: 'message', message: { role: 'assistant', content } });
+
+  it('声明那条消息已带正文 → terminate:true，不让工具结果再请求一轮模型', async () => {
+    const { tool, ctx } = ctxWith([assistant('m1', [{ type: 'text', text: '98 的因数是 1、2、7、14、49、98。' }, { type: 'toolCall', id: 'c1', name: ANSWER_TOOL_NAME, arguments: {} }])]);
+    const result = await tool.execute('c1', {}, undefined, undefined, ctx);
+    expect(result.terminate).toBe(true);
+    expect(result.details).toEqual({ answered: true });
+    expect(result.content).toEqual([{ type: 'text', text: '已声明：问题已答完，无需派发执行。' }]);
+    expect('isError' in result).toBe(false); // 不能把收口声明当失败上报（会误进错误卡与重试组）
+  });
+
+  // 没正文就终止会丢掉回答：模型此时还需要一个回合把答案写出来。
+  it('声明那条消息无正文 → 保留工具后续跑', async () => {
+    const { tool, ctx } = ctxWith([assistant('m1', [{ type: 'toolCall', id: 'c1', name: ANSWER_TOOL_NAME, arguments: {} }])]);
+    expect((await tool.execute('c1', {}, undefined, undefined, ctx)).terminate).toBe(false);
+  });
+
+  it('空白正文不算已回答', async () => {
+    const { tool, ctx } = ctxWith([assistant('m1', [{ type: 'text', text: '   \n ' }, { type: 'toolCall', id: 'c1', name: ANSWER_TOOL_NAME, arguments: {} }])]);
+    expect((await tool.execute('c1', {}, undefined, undefined, ctx)).terminate).toBe(false);
+  });
+
+  // 按 toolCallId 定位发起本次调用的那条消息，而不是取「最后一条 assistant」：晚到的其他
+  // 正文不能替一个无正文的声明收口（否则用户看不到回答）。
+  it('取发起调用的那条消息，不取最后一条 assistant', async () => {
+    const { tool, ctx } = ctxWith([
+      assistant('m-issue', [{ type: 'toolCall', id: 'c1', name: ANSWER_TOOL_NAME, arguments: {} }]),
+      assistant('m-later', [{ type: 'text', text: '晚到的另一条正文（不是本轮答案）' }]),
+    ]);
+    expect((await tool.execute('c1', {}, undefined, undefined, ctx)).terminate).toBe(false);
+    // 反过来：发起调用的那条消息自己带正文 → 允许收口（即使它不是分支最后一条）
+    const pair = ctxWith([
+      assistant('m-issue', [{ type: 'text', text: '正因数是 1、2、7、14、49、98。' }, { type: 'toolCall', id: 'c2', name: ANSWER_TOOL_NAME, arguments: {} }]),
+      assistant('m-later', [{ type: 'toolCall', id: 'c3', name: 'other_tool', arguments: {} }]),
+    ]);
+    expect((await pair.tool.execute('c2', {}, undefined, undefined, pair.ctx)).terminate).toBe(true);
+  });
+
+  // fail-safe：读不到转写宁可多发一次请求（旧行为），也不能静默吞掉回答。
+  it('sessionManager 不可用 → fail-safe 保留续跑', async () => {
+    const tools: Array<{ name: string; execute: (...a: any[]) => Promise<any> }> = [];
+    registerAnswerTool({ registerTool: (t: any) => tools.push(t) } as any);
+    const tool = tools.find(t => t.name === ANSWER_TOOL_NAME)!;
+    expect((await tool.execute('c1', {}, undefined, undefined, undefined as any)).terminate).toBe(false);
+    const throwing = { sessionManager: { getBranch: () => { throw new Error('transcript unavailable'); } } };
+    expect((await tool.execute('c1', {}, undefined, undefined, throwing as any)).terminate).toBe(false);
   });
 });
 
