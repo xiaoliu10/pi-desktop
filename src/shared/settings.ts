@@ -37,6 +37,8 @@ export interface DesktopPreferences {
   orchestratorProjectPairs?: Record<string, OrchestratorPair>;
   /** 新任务输入框按 home:${cwd} 记忆编排模式。 */
   orchestratorDraftModes?: Record<string, boolean>;
+  /** 已开启编排的会话按 session fileKey 记忆（后端自管；重启后重挂当前生效配对）。 */
+  sessionOrchestrator?: Record<string, boolean>;
   /** 固定 agent 快捷入口；缺省用 DEFAULT_AGENT_PRESETS。 */
   agentPresets?: AgentPreset[];
   /** 顶栏「打开方式」记住的外部应用 id（externalApps() 白名单之一）。 */

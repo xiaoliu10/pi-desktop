@@ -3,6 +3,16 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- Orchestrator sessions stay orchestrated after restarting Desktop. Previously, reopening an existing session after a restart brought it back as a normal session with whatever model pi defaulted to, not your configured planner — you had to re-enable Orchestrator from the model menu. A session that used Orchestrator now remembers that across restarts and reconnects with your current project (or global) orchestrator pair, with the planner model active right away. Switching the session back to a plain model still turns it off for good.
+
+### 中文
+
+- 编排会话重启 Desktop 后仍是编排会话。此前重启后打开既有会话，会以普通会话连接，模型变成 pi 默认的模型而不是配对里的 planner——需要手动在模型菜单重新开启 Orchestrator。现在开启过编排的会话会跨重启记住这一状态：重连时自动重挂当前的配对（项目覆盖优先于全局，与实时配置保持一致），并立即切到 planner 模型。手动切回普通模型则仍然会彻底退出编排。
+
 ## [0.1.76] - 2026-12-22
 
 ### English
@@ -12,6 +22,7 @@ README 只保留最近版本摘要；本文件为完整记录。
 ### 中文
 
 - 内置 pi 升级到 **1.11.0**，同时支持本机 **1.11.x** 版本。上游 1.11.0 主要变化：新增 Claude Opus 5.6 / Sonnet 5.6 与 Gemini Helium 模型，`models.json` 支持声明决策/图像模型；修复文件工具吞掉路径开头的 `@` 或改写文件名中的 Unicode 空格问题；长对话流式渲染占用 CPU 大幅降低，会话压缩后顶部会提示更早消息已并入下方摘要；修复模型列表跨供应商误显无权限模型、Windows 下工具每次执行重复查找 shell 带来的百毫秒级延迟。
+
 
 ## [0.1.75] - 2026-12-21
 
