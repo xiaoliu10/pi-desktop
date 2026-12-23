@@ -38,6 +38,22 @@ export function readProjectOrchestratorPair(dataDir: string, cwd: string) {
   if (!isOrchestratorPair(pair)) throw new Error('项目编排配对无效，请重新配置。');
   return pair;
 }
+/** 会话级编排启用标记（后端自管，key = session fileKey，value = true）。恢复时用当前生效配对而非旧快照，
+ *  与 checkProjectPair 的「配对必须与当前项目/全局配置一致」契约保持一致。 */
+export function readSessionOrchestratorFlag(dataDir: string, key: string): boolean {
+  const map = readJson(path.join(dataDir, 'desktop-preferences.json')).sessionOrchestrator;
+  return object(map) && map[key] === true;
+}
+/** 写入/清除会话编排标记；值未变时不写盘（避免重启/重挂产生无意义备份文件）。 */
+export function writeSessionOrchestratorFlag(dataDir: string, key: string, enabled: boolean): void {
+  if (readSessionOrchestratorFlag(dataDir, key) === enabled) return;
+  mergeJson(path.join(dataDir, 'desktop-preferences.json'), prefs => {
+    const map = object(prefs.sessionOrchestrator) ? { ...prefs.sessionOrchestrator } : {};
+    map[key] = enabled;
+    prefs.sessionOrchestrator = map;
+  });
+}
+
 /**
  * Effective pair for a run directory: a stored project override (including a
  * symlink alias, resolved through canonical()) wins; otherwise fall back to the

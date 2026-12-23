@@ -31,7 +31,7 @@ const real = process.env.PI_TEST_RUNTIME === 'bundled' ? 'bundled' : process.env
 const PAIR: OrchestratorPair = { planner: { provider: 'orch', modelId: 'model-a' }, executor: { provider: 'orch', modelId: 'model-b' }, reworkLimit: 2 };
 
 /** 模型服务脚本：按「角色 + 回合内是否已有工具结果」决定回复。 */
-type Script = (model: string, turnStart: boolean, turnIndex: number) => { deltas: any[]; finish: string | null };
+type Script = (model: string, turnStart: boolean, turnIndex: number) => { deltas: any[]; finish: string | null; delayMs?: number };
 
 async function harness(script: Script, holdExecutor?: Promise<void>, persisted = false) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'orch-slice1-')));
@@ -50,7 +50,8 @@ async function harness(script: Script, holdExecutor?: Promise<void>, persisted =
     const system = JSON.stringify((body.messages ?? []).filter((m: any) => m.role === 'system').map((m: any) => m.content));
     requests.push({ model: body.model, lastRole: (body.messages ?? []).at(-1)?.role, turn, tools: (body.tools ?? []).map((t: any) => t.function.name), firstUser, lastUser: JSON.stringify((body.messages ?? []).at(-1)?.content ?? ''), system });
     if (body.model === 'model-b') await holdExecutor;
-    const { deltas, finish } = script(body.model, turnStart, turn);
+    const { deltas, finish, delayMs } = script(body.model, turnStart, turn);
+    if (delayMs) await new Promise(r => setTimeout(r, delayMs));
     if (finish === '401') {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'unauthorized' } }));
@@ -127,7 +128,7 @@ it.skipIf(!real)('review pass is followed by a planner concluding turn that is t
   // 首回合：规划者写清单（工具调用后同回合续跑，直接给结论式文字结束首回合）。
   // 用 turnStart（最后一条消息是 user）区分新回合；工具结果续跑的最后一条消息是 tool，不是 turnStart。
   let plannerTurns = 0;
-  const { root, backend, requests, events } = await harness((model, turnStart) => {
+  const { root, backend, requests } = await harness((model, turnStart) => {
     if (model === 'model-a') {
       if (!turnStart) return { deltas: [text('PLANNER continuing after tool result')], finish: 'stop' };
       plannerTurns += 1;
@@ -158,8 +159,12 @@ it.skipIf(!real)('review pass is followed by a planner concluding turn that is t
   expect(handoffs).toEqual(['plan-written', 'executor-done', 'review-passed', 'concluded']);
 }, 90000);
 
-// 纯问答：规划者回答后声明「已答完」，即使同时更新了清单也不派发执行者。
-it.skipIf(!real)('planner declaring the question answered ends the task without an executor round', async () => {
+// 纯问答：正文 + 顺手记的清单 + 答完声明挤在同一条回复里，也只允许一次模型请求。
+// pi 的批次契约要求「同批每个结果都 terminate」，清单工具却来自 npm 包（内置副本必须与它
+// 逐行一致，不能单方面改定义）——修法是在 desktop-policy 的 tool_execution_end 里就地给
+// 同一批的清单结果补上 terminate：pi 串行 await 监听器（agent.js:440），且事件里的 result
+// 与 shouldTerminateToolBatch 读的是同一个对象引用，所以补标记在批次判定前生效。
+it.skipIf(!real)('a checklist note batched with the answer declaration still costs exactly one request', async () => {
   const { root, backend, requests } = await harness((model, turnStart) => {
     if (model === 'model-a' && turnStart) return { deltas: [text('ANSWER: about 20-30%.'), planCall('n1', 'notes only'), { role: 'assistant', tool_calls: [{ index: 1, id: 'a1', type: 'function', function: { name: 'desktop_answer_complete', arguments: '{}' } }] }], finish: 'tool_calls' };
     return { deltas: [text('EXECUTED')], finish: 'stop' };
@@ -167,9 +172,115 @@ it.skipIf(!real)('planner declaring the question answered ends the task without 
   const r = await backend.connect({ cwd: root, permission: 'fullAccess', trustProject: false, orchestrator: PAIR });
   await backend.prompt(r.key, '成本上浮多少？', 'followUp');
   await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'), { timeout: 60000 });
-  expect(requests.map(x => x.model)).toEqual(['model-a', 'model-a']); // 第二次是工具结果回合（执行工具后继续），不是执行者
+  expect(requests.map(x => x.model)).toEqual(['model-a']); // 同批清单不得再触发一次工具结果回合
+  expect(requests.filter(x => x.lastRole === 'tool')).toEqual([]);
   expect(requests.every(x => x.model !== 'model-b')).toBe(true);
   expect(backend.runs()[0].orchestrator!.handoffs.map(h => h.reason)).toEqual(['answered']);
+}, 90000);
+
+// 计划模式下的纯问答声明：同回合写了清单也不能停在「等待批准计划」——用户只是问了个问题。
+// 旧行为：backend 的 plan 审批门在 answered 之前判定，只要本回合动过清单就置 planReady 并返回，
+// 任务永远停在 planning 等用户点「按计划执行」（R-plan-02 明记「立即 done、不派发 B、不进复核」）。
+it.skipIf(!real)('a answered question in plan mode closes without waiting for plan approval', async () => {
+  const { root, backend, requests } = await harness((model, turnStart) => {
+    if (model === 'model-a' && turnStart) return { deltas: [text('ANSWER: 6 个。'), planCall('n1', 'note'), { role: 'assistant', tool_calls: [{ index: 1, id: 'a1', type: 'function', function: { name: 'desktop_answer_complete', arguments: '{}' } }] }], finish: 'tool_calls' };
+    return { deltas: [text('STALE: 不该发生的一轮')], finish: 'stop' };
+  });
+  const r = await backend.connect({ cwd: root, permission: 'plan', executionMode: 'fullAccess', trustProject: false, orchestrator: PAIR });
+  await backend.prompt(r.key, '98 有几个因数？', 'followUp');
+  await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'), { timeout: 20000 });
+  expect(backend.runs()[0].planReady).toBeFalsy();
+  expect(backend.runs()[0].orchestrator!.handoffs.map(h => h.reason)).toEqual(['answered']);
+  expect(requests.every(x => x.model !== 'model-b')).toBe(true);
+}, 60000);
+
+// 嵌套发起的答完声明不得参与编排判定：pi 1.11.0 对 ctx.executeTool / codemode 内部调用也发
+// tool_execution_end 并带 parentToolCallId（nested-tool-calls.js:157 → agent-session.js:512）。
+// 这类调用不是模型直接发起的声明，若当成「已答完」会让 plan 模式跳过审批、把任务提前收口。
+it.skipIf(!real)('a declaration issued by a nested tool call never answers or approves the task', async () => {
+  const { root, backend, requests } = await harness((model, turnStart, turn) => {
+    if (model === 'model-a' && turnStart && turn === 1) return { deltas: [planCall('p1', '真正要实施的计划')], finish: 'tool_calls' };
+    return { deltas: [text('ok')], finish: 'stop' };
+  });
+  const r = await backend.connect({ cwd: root, permission: 'plan', executionMode: 'fullAccess', trustProject: false, orchestrator: PAIR });
+  await backend.prompt(r.key, '先调研再实施', 'followUp');
+  await vi.waitFor(() => expect(backend.runs()[0].status).toBe('idle'), { timeout: 30000 });
+  // 注入嵌套声明的结束事件（形状与顶层声明一致，只多一个 parentToolCallId）。
+  const live = (backend as any).active.get(r.key);
+  (backend as any).onEvent(live, { type: 'tool_execution_end', toolName: 'desktop_answer_complete', toolCallId: 'nested-a', parentToolCallId: 'outer', result: {}, isError: false });
+  await backend.prompt(r.key, '继续', 'followUp');
+  await vi.waitFor(() => expect(backend.runs()[0].planReady).toBe(true), { timeout: 30000 });
+  expect(backend.runs()[0].orchestrator?.phase).toBe('planning');
+  expect(backend.runs()[0].orchestrator!.handoffs.map(h => h.reason)).toEqual([]);
+  expect(requests.every(x => x.model !== 'model-b')).toBe(true);
+}, 90000);
+
+// 阶段隔离：答完声明只在「用户提问开启的规划回合」成立。执行者中途误调不得掐掉自己的实施
+// 回合（它后面的工具结果还得回读），也不得把任务判成 answered 提前收口。
+it.skipIf(!real)('a stray declaration during the executor round neither truncates it nor answers the task', async () => {
+  const { root, backend, requests } = await harness((model, turnStart, turn) => {
+    if (model === 'model-a' && turnStart && turn === 1) return { deltas: [planCall('p1', 'inspect')], finish: 'tool_calls' };
+    // 执行者：正文 + 误调声明。未授权早停 → 必须还有一次工具结果回合把它跑完。
+    if (model === 'model-b' && turnStart) return { deltas: [text('WORK: 先改一半。'), { role: 'assistant', tool_calls: [{ index: 0, id: 'x1', type: 'function', function: { name: 'desktop_answer_complete', arguments: '{}' } }] }], finish: 'tool_calls' };
+    if (model === 'model-b') return { deltas: [text('WORK DONE: 剩余项已完成并取证。')], finish: 'stop' };
+    return { deltas: [text('ok')], finish: 'stop' };
+  });
+  const r = await backend.connect({ cwd: root, permission: 'fullAccess', trustProject: false, orchestrator: PAIR });
+  await backend.prompt(r.key, '加一个守卫并补测试', 'followUp');
+  await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.handoffs.map(h => h.reason)).toEqual(['plan-written', 'executor-done', 'review-passed', 'concluded']), { timeout: 60000 });
+  expect(backend.runs()[0].orchestrator!.handoffs.some(h => h.reason === 'answered')).toBe(false);
+  expect(requests.filter(x => x.model === 'model-b').length).toBe(2); // 工具结果回合没被声明掐掉
+}, 90000);
+
+// 跨任务复位：同一个会话里上一任务的「已答完」不得影响下一任务的计划审批。
+it.skipIf(!real)('a previous answered task does not skip the next task plan approval', async () => {
+  const { root, backend } = await harness((model, turnStart, turn) => {
+    if (model === 'model-a' && turnStart && turn === 1) return { deltas: [text('ANSWER: 6 个。'), planCall('n1', 'note'), { role: 'assistant', tool_calls: [{ index: 1, id: 'a1', type: 'function', function: { name: 'desktop_answer_complete', arguments: '{}' } }] }], finish: 'tool_calls' };
+    if (model === 'model-a' && turnStart) return { deltas: [planCall('n2', '真正要实施的计划')], finish: 'tool_calls' };
+    return { deltas: [text('EXECUTED')], finish: 'stop' };
+  });
+  const r = await backend.connect({ cwd: root, permission: 'plan', executionMode: 'fullAccess', trustProject: false, orchestrator: PAIR });
+  await backend.prompt(r.key, '98 有几个因数？', 'followUp');
+  await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'), { timeout: 30000 });
+  expect(backend.runs()[0].orchestrator!.handoffs.map(h => h.reason)).toEqual(['answered']);
+  await backend.prompt(r.key, '实现它并补测试', 'followUp');
+  // 新任务的规划回合写了清单且没有声明：必须回到「等待批准计划」，而不是被上一任务的 answered 放过。
+  await vi.waitFor(() => expect(backend.runs()[0].planReady).toBe(true), { timeout: 30000 });
+  expect(backend.runs()[0].orchestrator?.phase).toBe('planning');
+  expect(backend.runs()[0].orchestrator!.handoffs.map(h => h.reason)).toEqual([]); // 新任务未被旧声明污染
+}, 90000);
+
+// 纯问答收口：answer_complete 与正文在同一条响应里，工具结果不能触发旧上下文续跑。
+it.skipIf(!real)('answer_complete with a final answer skips the stale-context continuation request', async () => {
+  const { root, backend, requests } = await harness((model, turnStart) => {
+    if (model === 'model-a' && turnStart) return { deltas: [text('FINAL ANSWER: 98 的正因数是 1、2、7、14、49、98。'), { role: 'assistant', tool_calls: [{ index: 0, id: 'a1', type: 'function', function: { name: 'desktop_answer_complete', arguments: '{}' } }] }], finish: 'tool_calls' };
+    // 若 answer_complete 未终止，这条第二次请求会像生产转写一样误读旧任务计划和图片历史。
+    return { deltas: [text('STALE CONTINUATION: 继续清理旧任务中的微信、Docker 和 JetBrains 缓存。')], finish: 'stop' };
+  });
+  const r = await backend.connect({ cwd: root, permission: 'fullAccess', trustProject: false, orchestrator: PAIR });
+  await backend.prompt(r.key, '98 能被哪些数字整除？', 'followUp');
+  await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'), { timeout: 60000 });
+  expect(requests.map(x => x.model)).toEqual(['model-a']);
+  expect(requests[0].tools).toContain('desktop_answer_complete');
+  expect(backend.runs()[0].orchestrator!.handoffs.map(h => h.reason)).toEqual(['answered']);
+}, 90000);
+
+// 终止的是工具后的自动续跑，不是用户排队追问：追问必须仍在新回合送达。
+it.skipIf(!real)('answer_complete termination still delivers a queued follow-up prompt', async () => {
+  const { root, backend, requests } = await harness((model, turnStart, turn) => {
+    if (model === 'model-a' && turnStart && turn === 1) return { deltas: [text('FINAL ANSWER: 6 个。'), { role: 'assistant', tool_calls: [{ index: 0, id: 'a1', type: 'function', function: { name: 'desktop_answer_complete', arguments: '{}' } }] }], finish: 'tool_calls', delayMs: 500 };
+    if (model === 'model-a' && turnStart) return { deltas: [text('FOLLOWUP ANSWER: 因数之和是 171。')], finish: 'stop' };
+    return { deltas: [text('STALE CONTINUATION: 误读旧任务。')], finish: 'stop' };
+  });
+  const r = await backend.connect({ cwd: root, permission: 'fullAccess', trustProject: false, orchestrator: PAIR });
+  const first = backend.prompt(r.key, '98 有几个因数？', 'followUp');
+  await vi.waitFor(() => expect(backend.runs()[0].status).toBe('running'), { timeout: 10000 });
+  const second = backend.prompt(r.key, '那它们的和呢？', 'followUp');
+  await Promise.all([first, second]);
+  // 先等追问真的被投递（异步），再判形状：工具结果续跑请求的最后一条消息是 tool。
+  await vi.waitFor(() => expect(requests.some(x => x.lastUser.includes('它们的和'))).toBe(true), { timeout: 30000, interval: 100 });
+  expect(requests.filter(x => x.lastRole === 'tool')).toEqual([]);
+  expect(requests.map(x => x.model)).toEqual(['model-a', 'model-a']);
 }, 90000);
 
 it.skipIf(!real)('routes stale project selections to the private pair and blocks an unavailable override', async () => {
