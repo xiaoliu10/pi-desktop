@@ -25,9 +25,19 @@ export function closeLinkMenu(): void {
   cleanup = null;
 }
 
+// 两个右键菜单（http(s) 外链 / file:// 交付文件）共用 .pi-linkmenu 与其主题样式。
+// 必须挂进 .pireplica 子树，而不是 document.body：明暗主题的 --pi-text/--pi-bg 等变量、
+// 以及 `.pireplica .pi-linkmenu*` 规则都定义/限定在 .pireplica 作用域——挂在 body 上既取不到
+// 变量（只能靠单一 fallback，无法同时满足明暗两套主题），也匹配不到样式（连 position:fixed
+// 都会丢）。用户实报「菜单字体颜色太浅看不清」即此根因。.pireplica 是 app 根节点
+// （main.tsx createRoot 的 #root）；查不到时退回 body，行为同旧版。
+function menuHost(): HTMLElement {
+  return document.querySelector('.pireplica') ?? document.body;
+}
+
 export function openLinkMenu({ x, y, url, zh }: MenuOptions): void {
   closeLinkMenu();
-  const host = document.body;
+  const host = menuHost();
   const menu = document.createElement('div');
   menu.className = 'pi-linkmenu';
   menu.setAttribute('role', 'menu');
@@ -115,7 +125,7 @@ export function openFileLinkMenu({ x, y, path, zh, openInPreview }: FileMenuOpti
     void (window as unknown as { localPi?: { openLocalFile(p: string): Promise<unknown> } })
       .localPi?.openLocalFile(path).catch(() => undefined);
   }, !openInPreview));
-  document.body.appendChild(menu);
+  menuHost().appendChild(menu);
 
   const rect = menu.getBoundingClientRect();
   menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;

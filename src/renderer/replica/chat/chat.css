@@ -1533,20 +1533,27 @@
 .pireplica .pi-sessionmap__empty { padding: 16px 12px; font-size: var(--pi-font-size-sm); color: var(--pi-text-tertiary); text-align: center; }
 
 /* ---- 外链右键菜单（ChatMarkdown 的 a[href] → 侧栏/系统浏览器）---- */
-.pi-linkmenu {
+.pireplica .pi-linkmenu {
   position: fixed;
   z-index: 70;
   min-width: 200px;
   padding: 4px;
   border-radius: 10px;
   border: 1px solid var(--pi-border, rgba(0,0,0,.12));
-  background: var(--pi-surface, #fff);
+  background: var(--pi-bg, #fff);
   box-shadow: 0 8px 24px rgba(0,0,0,.16);
   display: flex;
   flex-direction: column;
   gap: 2px;
+  /* 旧实现挂在 document.body 上：--pi-text/--pi-bg 只在 .pireplica 作用域有值，且
+     --pi-surface 这个变量根本不存在 → 落到白底 fallback + 继承 body 的浅灰字
+     （styles.css 的 text-ink-100）。604b532 实测明暗两套主题都是 1.21:1（浅字
+     rgb(230,234,242) 压在白底 rgb(255,255,255) 上），基本看不清（用户实报）。现在菜单挂进
+     .pireplica 子树，且规则带 .pireplica 前缀——否则通用 `.pireplica button` 重置会把菜单项
+     的 padding/字号/字重压掉。fallback 只兜「找不到 .pireplica」的极端路径。 */
+  color: var(--pi-text, #1d1d1f);
 }
-.pi-linkmenu__item {
+.pireplica .pi-linkmenu__item {
   appearance: none;
   border: 0;
   background: transparent;
@@ -1555,12 +1562,12 @@
   border-radius: 7px;
   font: inherit;
   font-size: 13px;
-  color: inherit;
+  color: var(--pi-text, #1d1d1f);
   cursor: pointer;
   white-space: nowrap;
 }
-.pi-linkmenu__item:hover { background: var(--pi-hover, rgba(0,0,0,.06)); }
-.pi-linkmenu__item--primary { font-weight: 500; }
+.pireplica .pi-linkmenu__item:hover { background: var(--pi-bg-hover, rgba(0,0,0,.06)); }
+.pireplica .pi-linkmenu__item--primary { font-weight: 500; }
 
 .pireplica .pi-orch { color: var(--pi-text-secondary); font-size: 12px; }
 .pireplica .pi-orch details { padding: 8px 12px; border-left: 2px solid var(--pi-border); }
