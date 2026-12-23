@@ -781,6 +781,92 @@ it('plan mode accepts skill commands but still rejects extension and unknown sla
  await expect(backend.prompt(run.key, '/unknown-cmd', 'followUp')).rejects.toThrow('计划模式不运行斜杠命令');
 });
 
+// 编排配对跨重启保持：Desktop 重启后打开既有编排会话，自动重挂配对并把模型切回 planner。
+function setupOrchestratorResume() {
+ const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pi-orch-resume-')));
+ roots.push(root);
+ const owned = path.join(root, 'desktop'); fs.mkdirSync(owned, { recursive: true });
+ const dataDir = path.join(root, 'data'); fs.mkdirSync(dataDir, { recursive: true });
+ // 生产开启编排的前提是配置了项目或全局配对（checkProjectPair 按此 fail-closed）。
+ fs.writeFileSync(path.join(dataDir, 'desktop-preferences.json'), JSON.stringify({ orchestratorPair: ORCH_PAIR }));
+ const index = new SessionIndex([root, owned], owned);
+ const env = { executable: path.resolve('tests/fixtures/fake-pi.mjs'), version: '0.85.1', supported: true, agentDir: root, sessionDirs: [root], diagnostics: [] };
+ const policy = path.resolve('extensions/desktop-policy/index.mjs');
+ // 用同一个 index 与 dataDir 起第二个 backend 模拟进程重启（内存编排状态清空，落盘标记仍在）。
+ const first = new PiBackend(env, index, owned, policy, () => {}, dataDir); backends.push(first);
+ const restart = () => { const b = new PiBackend(env, index, owned, policy, () => {}, dataDir); backends.push(b); return b; };
+ return { root, owned, dataDir, index, first, restart };
+}
+const ORCH_PAIR = { planner: { provider: 'test', modelId: 'fake-model' }, executor: { provider: 'test', modelId: 'fake-model' }, reworkLimit: 0 };
+
+it('orchestrator session restores pair and planner model when reconnected without pair after restart', async () => {
+ const { root, first, restart } = setupOrchestratorResume();
+ const run = await first.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: ORCH_PAIR });
+ expect(run.orchestratorPair).toBeDefined();
+ first.close(run.key);
+ // 进程重启后的全新 backend 收到无 pair 的 connect（真实重连路径 prewarmSession）。
+ const fresh = restart();
+ const reopened = await fresh.connect({ sourceKey: run.key, trustProject: false, permission: 'ask' });
+ expect(reopened.orchestratorPair).toBeDefined();
+ expect(reopened.model?.provider).toBe('test');
+ expect(reopened.model?.id).toBe('fake-model');
+ expect(reopened.status).toBe('idle');
+ // 恢复后会话可正常开启新编排任务：规划者写清单并结算 → 派发执行者（fixture 对执行者回合
+ // 故意不结算以模拟停滞，所以正确断言是推进到 executing，而非一路跑完）。
+ await fresh.prompt(reopened.key, '/planwrite', 'followUp');
+ const internals = (fresh as any).active.get(reopened.key);
+ await vi.waitFor(() => expect(internals.orchestrator.machine.task(internals.orchestrator.taskId)?.phase).toBe('executing'), { timeout: 8000 });
+ expect(internals.orchestrator.machine.task(internals.orchestrator.taskId)?.handoffs?.at(-1)?.reason).toBe('plan-written');
+});
+
+it('switching back to a plain model clears the persisted orchestrator flag so restart does not re-attach', async () => {
+ const { root, first, restart } = setupOrchestratorResume();
+ const run = await first.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: ORCH_PAIR });
+ await first.model(run.key, 'test', 'fake-model', run.generation);
+ expect(backendOrRun(first, run.key).orchestratorPair).toBeUndefined();
+ first.close(run.key);
+ const reopened = await restart().connect({ sourceKey: run.key, trustProject: false, permission: 'ask' });
+ expect(reopened.orchestratorPair).toBeUndefined();
+});
+
+it('plain non-orchestrator session never auto-attaches pair after restart', async () => {
+ const { root, first, restart } = setupOrchestratorResume();
+ const run = await first.connect({ cwd: root, trustProject: false, permission: 'ask' });
+ first.close(run.key);
+ const reopened = await restart().connect({ sourceKey: run.key, trustProject: false, permission: 'ask' });
+ expect(reopened.orchestratorPair).toBeUndefined();
+});
+
+it('orchestrator session does not re-attach when global/project pair is removed during restart', async () => {
+ const { root, dataDir, first, restart } = setupOrchestratorResume();
+ const run = await first.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: ORCH_PAIR });
+ first.close(run.key);
+ // 重启后配置里的编排配对被移除：标记仍在，但 checkProjectPair 契约要求无配对不重挂（且不崩溃）。
+ fs.writeFileSync(path.join(dataDir, 'desktop-preferences.json'), '{}');
+ const reopened = await restart().connect({ sourceKey: run.key, trustProject: false, permission: 'ask' });
+ expect(reopened.orchestratorPair).toBeUndefined();
+ expect(reopened.model?.provider).toBe('global');
+});
+
+it('restored orchestrator session uses current project pair (not stale snapshot) after restart', async () => {
+ const { root, dataDir, first, restart } = setupOrchestratorResume();
+ const pair = { ...ORCH_PAIR, planner: { ...ORCH_PAIR.planner, thinkingLevel: 'high' } };
+ const run = await first.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pair });
+ first.close(run.key);
+ // 重启后项目级配对被改为 thinkingLevel=low（项目覆盖 > 全局，且须用当前配置而非旧快照）。
+ const { canonical } = await import('../src/main/pi/session-index');
+ const prefs = JSON.parse(fs.readFileSync(path.join(dataDir, 'desktop-preferences.json'), 'utf8'));
+ prefs.orchestratorProjectPairs = { [canonical(root)]: { ...ORCH_PAIR, planner: { ...ORCH_PAIR.planner, thinkingLevel: 'low' } } };
+ fs.writeFileSync(path.join(dataDir, 'desktop-preferences.json'), JSON.stringify(prefs));
+ const reopened = await restart().connect({ sourceKey: run.key, trustProject: false, permission: 'ask' });
+ expect(reopened.orchestratorPair?.planner?.thinkingLevel).toBe('low');
+ expect(reopened.model?.provider).toBe('test');
+});
+
+function backendOrRun(backend: PiBackend, key: string) {
+ return backend.runs().find(r => r.key === key)!;
+}
+
 // ── 孤儿 workflow 脚本守卫（2026-12-22 实报）────────────────────────────────
 // 缺陷形态：subagent({workflow:true}) 因「同条回复没有围栏代码块」报错，模型随后只把
 // js workflow 脚本当回复正文打印（无 toolCall、stopReason=stop）回合正常收口。修前宿主

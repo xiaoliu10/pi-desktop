@@ -666,6 +666,23 @@
 
 **回归触发**：改 `src/shared/slash-input.ts` 分类/过滤、`backend.ts` 的 `orchestratorBlocksSlash`/`assertPlanSlashAllowed`/prompt() begin-skip/assertResendable 同口径、`PiReplicaApp.tsx` slashCommands memo、fake-pi 命令表与 /goal、/goal-list fixture 时必须同步本条。
 
+### R-collab-09　Orchestrator 编排会话跨重启保持配对与 planner 模型
+
+**需求**：已开启 Orchestrator 编排的会话（经「Orchestrator」菜单启用，或新建时以编排模式创建）在 Desktop 重启后重新打开（预热/选中会话走 `connect({sourceKey})`，不带 `orchestrator` 参数）时，必须自动恢复为编排会话，而不是静默退化为普通会话、显示非 planner 的模型。恢复用的是**当前生效配对**（项目覆盖 > 全局，`projectPairFor`），不用会话旧快照——与 `checkProjectPair` 的「运行中配对必须与当前项目/全局配置一致」契约保持一致。恢复时立即 `applyRole('planner')` 把运行模型切到 planner，会话仍空闲、下一条用户消息才 `begin` 新任务。
+
+**验收标准**：
+- 会话开启编排 → 进程重启（同一 index/dataDir 起新 backend 实例，内存状态清空）→ 无 pair `connect({sourceKey})`：返回 `orchestratorPair`（当前生效配对）、`model` 为 planner 模型、`status` 为 idle；随后发任务可正常写清单并推进至 `executing`。
+- 用户在编排会话中切回普通模型（退出编排，`model()` 清 orchestrator）→ 落盘标记同步清为 false → 重启重连不再自动挂回编排。
+- 普通会话从未开启编排 → 重启重连不自动挂编排。
+- 开启后项目/全局配对在设置中被移除（当前无有效配对）→ 重启重连不自动挂编排（不崩溃、不触发 `checkProjectPair` 报错），不伪造「仍在编排」。
+- 开启后项目配对被修改 → 重启重挂的是当前项目配对（项目覆盖全局），而非启用时的旧快照。
+
+**状态**：满足（回归测试覆盖，待审查/发版）。实现点：`backend.ts` `launch` 成功落盘 `sessionOrchestrator` 标记、`connect` 重连恢复、`model` 禁用清除、`forkTo` 链尾迁移；`settings-service.ts` `readSessionOrchestratorFlag` / `writeSessionOrchestratorFlag`（`mergeJson` 整文件合并，不被渲染层保存抹掉，值未变不写盘）。
+
+**上游依赖**：无。
+
+**回归触发条件**：改 `connect`/`launch`/`enableOrchestrator`/`model`/`forkTo`/`checkProjectPair`、`projectPairFor` 配对解析或 `desktop-preferences.json` 读写方式时必跑；回归测试在 `tests/pi-backend.test.ts`（5 条重启恢复用例）。
+
 ### R-collab-06　编排相位不改写用户的访问模式
 
 **需求**：双模型编排的内部相位（规划/执行/复核/接管）对用户完全透明，**不得改写用户选定的访问模式**。用户实报：内部切「计划模式」会让策略扩展收窄工具表并对扩展工具弹审批，完全访问被静默降级，出现大量权限确认交互。
