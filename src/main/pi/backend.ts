@@ -1757,7 +1757,10 @@ export class PiBackend {
       this.emitOrchestrator(run);
       return;
     }
-    if (o.userMode === 'plan' && before.activeRole === 'planner' && o.planToolCalls > 0 && !approval) {
+    // 「已答完」优先于计划审批：用户在计划模式下仍然要先看到答案。规划者同回合既写了
+    // 清单又声明答完时（R-plan-02 允许的「顺手记笔记」形状），旧行为先过这道审批门→
+    // 永远停在 planReady 等用户点「按计划执行」，而不是按 answered 收口（纯问答被卡死）。
+    if (o.userMode === 'plan' && !o.answered && before.activeRole === 'planner' && o.planToolCalls > 0 && !approval) {
       o.awaitingRevision = before.planRevision + 1;
       run.view.planReady = true;
       this.emitOrchestrator(run);

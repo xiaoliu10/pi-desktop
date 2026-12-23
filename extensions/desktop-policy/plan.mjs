@@ -37,16 +37,32 @@ export const PLAN_TOOL_NAME = 'desktop_update_plan';
 export const ANSWER_TOOL_NAME = 'desktop_answer_complete';
 
 /**
+ * 本会话是否开了双模型编排（backend 按 input.orchestrator 写入，进程生命周期内不变）。
+ * 早停只给编排会话用：desktop_answer_complete 的语义（「没有要执行的工作」）只在编排
+ * 相位里成立，普通会话里模型误调时不得硬截断用户的回合（改动前只是多一句确认文本）。
+ */
+const isOrchestratedSession = () => process.env.PI_DESKTOP_ORCHESTRATOR === '1';
+
+/**
  * 该声明能不能直接收口本回合：只有「发出这次调用的那条 assistant 消息已带正文」才成立。
  *
  * pi 把工具结果喂回模型是 agent-loop 的默认行为（`hasMoreToolCalls = !terminate`），而
- * `terminate` 只在「同批每个工具结果都为 true」时生效（shouldTerminateToolBatch）。167k
- * 长上下文 + 早期图片消息的会话里，这次多余请求会误把历史图片当成「本轮用户消息」，重写
- * 已完成旧计划再补一段无关回复（2026-12-23 会话 e261204f 实报）。
+ * `terminate` 只在「同批每个工具结果都为 true」时生效（shouldTerminateToolBatch）。实测一个
+ * 超长上下文的编排会话：答完一题并声明后，那轮多余请求把会话里更早的图片消息当成了本轮
+ * 输入（模型 thinking 原文即「用户发了空消息 + 图片」），于是重写了已完成的旧任务清单，
+ * 又补了一段不相干的回复（2026-12-23 用户实报）。
  *
  * 有正文时答案是用户已经看到的那段文字，工具后的请求除了误读没有别的产出 → 终止。
  * 无正文时模型还没回答，保留续跑让它把答案写出来；读不到转写同样保留（fail-safe，
  * 宁多一次请求也不丢回答）。
+ *
+ * 局限（如实记录，不粉饰）：
+ * - 「非空正文」只是「答案已交付」的弱代理：模型先写一句前导语、打算下一轮再补止答时，
+ *   也会被当成已回答而收口。因此工具描述把顺序要求说死：先把完整答案写完，再作为最后一个
+ *   动作声明。
+ * - 同一批调用里混进清单工具时整批不会早停（清单结果不带 terminate），此时仍会多一次请求；
+ *   但编排器依旧据 answered 收口，不派发执行者、不进复核。清单工具生产上由 npm 包
+ *   @wengine-ai/pi-plan-tool 提供，内置副本必须与它逐行一致，所以不在本仓单方面给它加终止语义。
  */
 function declarationHasFinalText(ctx, toolCallId) {
   try {
@@ -66,10 +82,10 @@ function declarationHasFinalText(ctx, toolCallId) {
 export function registerAnswerTool(pi) {
   pi.registerTool({
     name: ANSWER_TOOL_NAME, label: '声明问题已答完',
-    description: 'Declare that the user\'s question has been fully answered in your reply and there is NO work to hand off to an executor. Call it once right after answering a pure Q&A question — even if you also updated the task checklist for your own notes. Without this call an answered question may be dispatched as a task and the user will see a review report instead of your answer.',
+    description: 'Declare that the user\'s question has been fully answered in your reply and there is NO work to hand off to an executor. Call it ONCE, as your last action, AFTER the complete answer text is written — never before answering, and never batched together with other tool calls in the same reply. Without this call an answered question may be dispatched as a task and the user will see a review report instead of your answer.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     async execute(toolCallId, _args, _signal, _onUpdate, ctx) {
-      return { content: [{ type: 'text', text: '已声明：问题已答完，无需派发执行。' }], details: { answered: true }, terminate: declarationHasFinalText(ctx, toolCallId) };
+      return { content: [{ type: 'text', text: '已声明：问题已答完，无需派发执行。' }], details: { answered: true }, terminate: isOrchestratedSession() && declarationHasFinalText(ctx, toolCallId) };
     }
   });
 }

@@ -175,6 +175,22 @@ it.skipIf(!real)('planner declaring the question answered alongside a checklist 
   expect(backend.runs()[0].orchestrator!.handoffs.map(h => h.reason)).toEqual(['answered']);
 }, 90000);
 
+// 计划模式下的纯问答声明：同回合写了清单也不能停在「等待批准计划」——用户只是问了个问题。
+// 旧行为：backend 的 plan 审批门在 answered 之前判定，只要本回合动过清单就置 planReady 并返回，
+// 任务永远停在 planning 等用户点「按计划执行」（R-plan-02 明记「立即 done、不派发 B、不进复核」）。
+it.skipIf(!real)('a answered question in plan mode closes without waiting for plan approval', async () => {
+  const { root, backend, requests } = await harness((model, turnStart) => {
+    if (model === 'model-a' && turnStart) return { deltas: [text('ANSWER: 6 个。'), planCall('n1', 'note'), { role: 'assistant', tool_calls: [{ index: 1, id: 'a1', type: 'function', function: { name: 'desktop_answer_complete', arguments: '{}' } }] }], finish: 'tool_calls' };
+    return { deltas: [text('STALE: 不该发生的一轮')], finish: 'stop' };
+  });
+  const r = await backend.connect({ cwd: root, permission: 'plan', executionMode: 'fullAccess', trustProject: false, orchestrator: PAIR });
+  await backend.prompt(r.key, '98 有几个因数？', 'followUp');
+  await vi.waitFor(() => expect(backend.runs()[0].orchestrator?.phase).toBe('done'), { timeout: 20000 });
+  expect(backend.runs()[0].planReady).toBeFalsy();
+  expect(backend.runs()[0].orchestrator!.handoffs.map(h => h.reason)).toEqual(['answered']);
+  expect(requests.every(x => x.model !== 'model-b')).toBe(true);
+}, 60000);
+
 // 纯问答收口：answer_complete 与正文在同一条响应里，工具结果不能触发旧上下文续跑。
 it.skipIf(!real)('answer_complete with a final answer skips the stale-context continuation request', async () => {
   const { root, backend, requests } = await harness((model, turnStart) => {
