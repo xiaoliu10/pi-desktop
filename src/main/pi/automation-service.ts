@@ -175,7 +175,11 @@ export class AutomationService {
     this.stepGuard.set(key,guard);this.waiters.set(key,{resolve,reject});
     try{
      const disposition=await backend.prompt(key,text,'followUp');
-     if(disposition==='started'){guard.armed=true;guard.errorBaseline=backend.runs().find(r=>r.key===key)?.error;}else if(disposition==='queued')guard.armed=false;
+     // 'started' 不得重取 errorBaseline：backend.prompt() 在进入新回合时已把 view.error 清空
+     // （backend.ts 的 startsGroup 分支），此时重读只会拿到 undefined，历史错误就此失去
+     // 基线、它的重放会被误归因本步骤。基线就是投递前那份快照。'queued' 走 message_start
+     // 分支重取（那条路径不经过 startsGroup，视图错误仍在），语义上才是「本回合开始时的错误」。
+     if(disposition==='started'){guard.armed=true;}else if(disposition==='queued')guard.armed=false;
      await settled;
     }finally{this.waiters.delete(key);this.stepErrors.delete(key);this.stepGuard.delete(key);this.turnStarts.delete(key);}
     if(!live(run))break;run.steps[i].status='succeeded';

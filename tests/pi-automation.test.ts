@@ -393,3 +393,29 @@ it('replayed historical run errors do not fail the armed step; a genuinely new e
   await vi.waitFor(() => expect(h.service.snapshot().runs[0].status).toBe('failed'));
   expect(h.service.snapshot().runs[0].error).toContain('fresh failure');
 });
+
+// 错误基线必须在**投递前**取样：真实 backend 进入新回合时会先清空 view.error
+// （backend.ts 的 startsGroup 分支），prompt 返回 'started' 之后才重读就只能拿到
+// undefined——历史错误失去基线，它的重放会被误归因到当前步骤（2026-12-22 复核实证）。
+// 上面那条用例的桩返回 undefined（不走 started 分支），恰好绕过了重读代码，因此抓不到
+// 这个时序缺陷；本用例按真实时序补桩（返回 started 前清空错误）把它坐实。
+it('keeps the historical error baseline across the prompt-time view reset', async () => {
+  const h = setup();
+  const view: { key: string; cwd: string; status: string; timing: { startedAt: number }; error?: string } =
+    { key: 'live-1', cwd: h.root, status: 'idle', timing: { startedAt: 1 }, error: 'historical error' };
+  (h.backend as unknown as { runs: unknown }).runs = vi.fn(() => [view]);
+  (h.backend as unknown as { prompt: unknown }).prompt = vi.fn(async () => { view.error = undefined; return 'started'; });
+  const w = h.workflow();
+  h.service.runWorkflow({ id: w.id, cwd: h.root, args: { target: 'X' }, permission: 'ask' });
+  await vi.waitFor(() => expect(h.backend.prompt).toHaveBeenCalledTimes(1));
+  // 投递后 backend 重放仍带历史错误的 run 视图：与基线相同 → 不归因，步骤正常推进。
+  h.service.onPiEvent({ type: 'run', run: { ...view, status: 'running', error: 'historical error' } as never });
+  h.service.onPiEvent({ type: 'rpc', key: 'live-1', generation: 'g', event: { type: 'agent_settled', source: 'desktop-force-settle' } } as never);
+  await vi.waitFor(() => expect(h.service.snapshot().runs[0].steps[0].status).toBe('succeeded'));
+  await vi.waitFor(() => expect(h.backend.prompt).toHaveBeenCalledTimes(2));
+  // 基线仍要能分辨真错误：下一步的新错误必须让步骤失败并传播原因。
+  h.service.onPiEvent({ type: 'run', run: { ...view, status: 'running', error: 'fresh failure' } as never });
+  h.service.onPiEvent({ type: 'rpc', key: 'live-1', generation: 'g', event: { type: 'agent_settled', source: 'desktop-force-settle' } } as never);
+  await vi.waitFor(() => expect(h.service.snapshot().runs[0].status).toBe('failed'));
+  expect(h.service.snapshot().runs[0].error).toContain('fresh failure');
+});
