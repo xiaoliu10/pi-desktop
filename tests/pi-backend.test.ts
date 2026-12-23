@@ -6,8 +6,9 @@ vi.mock('node:child_process', async importOriginal => {
 });
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import { PiBackend } from '../src/main/pi/backend';import { SessionIndex } from '../src/main/pi/session-index';import type { PiEvent, PiRun } from '../src/shared/pi';
-const roots:string[]=[],backends:PiBackend[]=[];
-afterEach(()=>{backends.splice(0).forEach(b=>b.dispose());roots.splice(0).forEach(p=>fs.rmSync(p,{recursive:true,force:true}));});
+import { AutomationService } from '../src/main/pi/automation-service';
+const roots:string[]=[],backends:PiBackend[]=[];const automationServices:AutomationService[]=[];
+afterEach(()=>{vi.unstubAllEnvs();automationServices.splice(0).forEach(s=>{try{s.dispose();}catch{/* 收尾互不拖累 */}});backends.splice(0).forEach(b=>b.dispose());roots.splice(0).forEach(p=>fs.rmSync(p,{recursive:true,force:true}));});
 function setup(){const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-backend-'));roots.push(root);const owned=path.join(root,'desktop');fs.mkdirSync(owned,{recursive:true});const index=new SessionIndex([root,owned],owned);const events:PiEvent[]=[];const backend=new PiBackend({executable:path.resolve('tests/fixtures/fake-pi.mjs'),version:'0.85.1',supported:true,agentDir:root,sessionDirs:[root],diagnostics:[]},index,owned,path.resolve('extensions/desktop-policy/index.mjs'),e=>events.push(structuredClone(e)));backends.push(backend);return{root,owned,index,events,backend};}
 /** 包一层代理统计 branchTail/branchTailAsync 的调用：事件时刻的消费方必须走异步 owner 读。 */
 function setupWithReadCounting(){
@@ -865,3 +866,491 @@ it('restored orchestrator session uses current project pair (not stale snapshot)
 function backendOrRun(backend: PiBackend, key: string) {
  return backend.runs().find(r => r.key === key)!;
 }
+
+// ── 孤儿 workflow 脚本守卫（2026-12-22 实报）────────────────────────────────
+// 缺陷形态：subagent({workflow:true}) 因「同条回复没有围栏代码块」报错，模型随后只把
+// js workflow 脚本当回复正文打印（无 toolCall、stopReason=stop）回合正常收口。修前宿主
+// 把它当交付：编排任务被 onSettled 判成 done/'no-plan'，且从不纠正。
+const pairFixture = { planner: { provider: 'test', modelId: 'fake-model' }, executor: { provider: 'test', modelId: 'fake-model' }, reworkLimit: 0 };
+const correctionIn = async (request: (m: string, p?: unknown) => Promise<any>) =>
+  ((await request('prompt_log')) as { message: string }[]).filter(e => e.message.includes('-workflow-script'));
+
+it('orphan workflow script triggers one bounded correction instead of being delivered', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pairFixture });
+  await backend.refreshCommands(run.key);
+  await backend.prompt(run.key, '/orphanscript', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  // 修前：没有任何纠正下发，脚本被当最终交付。
+  await vi.waitFor(async () => { expect((await correctionIn(request)).length).toBe(1); }, { timeout: 8000 });
+  // 纠正指令必须是隐藏注入（display:false 由扩展负责），内容指向真实发起子代理。
+  const payload = JSON.parse((await correctionIn(request))[0].message.split(' ').slice(1).join(' '));
+  expect(payload.content).toContain('没有发起任何子代理工具调用');
+  // 首次出现不得直接报错（先给一次有界纠正机会）。
+  expect(backend.runs()[0].error).toBeUndefined();
+  // 纠正回合真正写计划后，状态机照常推进——证明守卫只是拦下这一回合，没有卡死流水线。
+  await vi.waitFor(async () => {
+    const task = internals.orchestrator.machine.task(internals.orchestrator.taskId);
+    expect(task?.phase).toBe('executing');
+  }, { timeout: 8000 });
+}, 20_000);
+
+it('repeated orphan workflow script escalates to an explicit error and cancels the task', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pairFixture });
+  await backend.refreshCommands(run.key);
+  await backend.prompt(run.key, '/orphanscript-always', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  await vi.waitFor(async () => { expect(backend.runs()[0].error).toBeTruthy(); }, { timeout: 8000 });
+  const error = backend.runs()[0].error!;
+  expect(error).toContain('子代理未启动');
+  expect(error).toContain('不会被执行');
+  // 只纠正一次：第二次出现必须升级，而不是无限自动续跑。
+  expect((await correctionIn(request)).length).toBe(1);
+  const task = internals.orchestrator.machine.task(internals.orchestrator.taskId);
+  expect(task?.phase).toBe('cancelled');
+}, 20_000);
+
+it('explained script samples and real subagent launches are never flagged', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pairFixture });
+  await backend.refreshCommands(run.key);
+  // 反例 A：子代理报错，但回复带完整说明文字——形状不合格（不是「只贴脚本」）。
+  await backend.prompt(run.key, '/orphanscript-prose', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  await vi.waitFor(async () => {
+    const task = internals.orchestrator.machine.task(internals.orchestrator.taskId);
+    expect(task?.phase).not.toBe('planning');
+  }, { timeout: 8000 });
+  expect((await correctionIn(request))).toEqual([]);
+  expect(backend.runs()[0].error).toBeUndefined();
+  // 反例 B：子代理报错，但最终回复是普通 JS 代码块——不是协议脚本，不得纠正。
+  const plain = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(plain.key);
+  await backend.prompt(plain.key, '/orphanscript-plainjs', 'followUp');
+  const internalsPlain = (backend as any).active.get(plain.key);
+  await vi.waitFor(async () => { expect(internalsPlain.view.status).toBe('idle'); }, { timeout: 8000 });
+  await new Promise(r => setTimeout(r, 300));
+  expect(((await internalsPlain.client.request('prompt_log')) as { message: string }[]).filter(e => e.message.includes('-workflow-script'))).toEqual([]);
+  expect(backend.runs().find(r => r.key === plain.key)!.error).toBeUndefined();
+  // 反例 C：最终回复只贴了脚本，但本回合 subagent 调用成功——没有协议失败，不该纠正。
+  const second = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(second.key);
+  await backend.prompt(second.key, '/orphanscript-ok', 'followUp');
+  const internals2 = (backend as any).active.get(second.key);
+  const request2 = internals2.client.request.bind(internals2.client);
+  await vi.waitFor(async () => { expect(internals2.view.status).toBe('idle'); }, { timeout: 8000 });
+  await new Promise(r => setTimeout(r, 300));
+  expect(((await request2('prompt_log')) as { message: string }[]).filter(e => e.message.includes('-workflow-script'))).toEqual([]);
+  expect(backend.runs().find(r => r.key === second.key)!.error).toBeUndefined();
+}, 20_000);
+
+it('non-orchestrator run escalates when correction turn prints orphan script again even without a second subagent error', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(run.key);
+  await backend.prompt(run.key, '/orphanscript-always-notool', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  await vi.waitFor(async () => { expect(backend.runs()[0].error).toBeTruthy(); }, { timeout: 8000 });
+  expect(backend.runs()[0].error).toContain('子代理未启动');
+  expect((await correctionIn(request)).length).toBe(1);
+}, 20_000);
+
+it('rejected workflow-script correction command fails closed with an error card and cancels the task', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pairFixture });
+  await backend.refreshCommands(run.key);
+  const internals = (backend as any).active.get(run.key);
+  const realRequest = internals.client.request.bind(internals.client);
+  internals.client.request = async (method: string, params?: any, timeout?: number) => {
+    if (method === 'prompt' && typeof params?.message === 'string' && params.message.includes('-workflow-script')) {
+      throw new Error('Desktop workflow-script context changed');
+    }
+    return realRequest(method, params, timeout);
+  };
+  await backend.prompt(run.key, '/orphanscript', 'followUp');
+  await vi.waitFor(async () => {
+    const error = backend.runs()[0].error;
+    expect(error).toContain('子代理未启动');
+    expect(error).toContain('自动纠正失败');
+    expect(error).toContain('Desktop workflow-script context changed');
+  }, { timeout: 8000 });
+  const task = internals.orchestrator.machine.task(internals.orchestrator.taskId);
+  expect(task?.phase).toBe('cancelled');
+  expect(backend.runs()[0].planReady).toBe(false);
+}, 20_000);
+
+it('aborted turn with workflow script text is never auto-corrected', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(run.key);
+  await backend.prompt(run.key, '/orphanscript-aborted', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  await vi.waitFor(async () => { expect(internals.view.status).toBe('idle'); }, { timeout: 8000 });
+  await new Promise(r => setTimeout(r, 300));
+  expect(await correctionIn(request)).toEqual([]);
+  expect(backend.runs()[0].error).toBeUndefined();
+}, 20_000);
+
+it('orphan workflow script guard also intercepts on forceSettle when agent_settled is dropped', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pairFixture });
+  await backend.refreshCommands(run.key);
+  await backend.prompt(run.key, '/orphanscript-nosettle', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  // agent_settled 丢失时走 agent_end → verifyStuckRun → forceSettle，同样必须拦截并只纠正一次。
+  await vi.waitFor(async () => { expect((await correctionIn(request)).length).toBe(1); }, { timeout: 8000 });
+  await vi.waitFor(async () => {
+    const task = internals.orchestrator.machine.task(internals.orchestrator.taskId);
+    expect(task?.phase).toBe('executing');
+  }, { timeout: 8000 });
+  expect(backend.runs()[0].error).toBeUndefined();
+}, 20_000);
+
+// ── workflow-guard 修复回归：结算保持 / 真实拒绝契约 / 截断回合 / 迟到事件 ────
+const rpcSettleIdx = (evts: PiEvent[]) => evts.findIndex(e => e.type === 'rpc' && (e.event as any)?.type === 'agent_settled');
+const errorRunIdx = (evts: PiEvent[]) => evts.findIndex(e => e.type === 'run' && !!e.run.error);
+
+it('workflow-guard: swallowed correction fails closed by the start sentinel instead of settling silently', async () => {
+  const { root, backend, events } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pairFixture });
+  await backend.refreshCommands(run.key);
+  (backend as any).workflowGuardTimeoutMs = 400;
+  await backend.prompt(run.key, '/orphanscript-stall', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  await vi.waitFor(async () => { expect((await correctionIn(request)).length).toBe(1); }, { timeout: 8000 });
+  // 修前：纠正被吞后回合静默 idle、永远没有错误卡（假交付）。修后：启动哨兵必须收口。
+  await vi.waitFor(async () => { expect(backend.runs()[0].error).toContain('自动纠正失败'); }, { timeout: 8000 });
+  expect(backend.runs()[0].error).toContain('子代理未启动');
+  expect(backend.runs()[0].error).toContain('纠正回合未在');
+  expect(backend.runs()[0].status).toBe('idle');
+  expect(internals.orchestrator.machine.task(internals.orchestrator.taskId)?.phase).toBe('cancelled');
+  // 错误卡必须先于任何 agent_settled 到达：自动化/通知不得在失败确认前看到「成功结算」。
+  expect(errorRunIdx(events)).toBeGreaterThanOrEqual(0);
+  expect(rpcSettleIdx(events)).toBeGreaterThan(errorRunIdx(events));
+  expect((await correctionIn(request)).length).toBe(1);
+}, 20_000);
+
+it('workflow-guard: real extension_error rejection (handled + error event) fails closed and cancels', async () => {
+  const { root, backend, events } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pairFixture });
+  await backend.refreshCommands(run.key);
+  await backend.prompt(run.key, '/orphanscript-reject', 'followUp');
+  // fake-pi 按真实 pi 契约回 handled + extension_error（RPC 不抛错），fail-closed 只能靠事件分支。
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  await vi.waitFor(async () => { expect((await correctionIn(request)).length).toBe(1); }, { timeout: 8000 });
+  // pi 真实契约（core/agent-session.js:1878-1894）：handler 抛错 → extension_error 事件 + RPC handled。
+  await vi.waitFor(async () => { expect(backend.runs()[0].error).toContain('自动纠正失败'); }, { timeout: 8000 });
+  expect(backend.runs()[0].error).toContain('Desktop workflow-script context changed');
+  expect(internals.orchestrator.machine.task(internals.orchestrator.taskId)?.phase).toBe('cancelled');
+  expect(errorRunIdx(events)).toBeGreaterThanOrEqual(0);
+  expect(rpcSettleIdx(events)).toBeGreaterThan(errorRunIdx(events));
+}, 20_000);
+
+it('workflow-guard: late extension errors after stop do not fabricate an error card', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(run.key);
+  await backend.prompt(run.key, '/orphanscript', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  await vi.waitFor(async () => { expect((await correctionIn(request)).length).toBe(1); }, { timeout: 8000 });
+  await backend.stop(run.key);
+  await vi.waitFor(async () => { expect(backend.runs()[0].status).not.toBe('stopping'); }, { timeout: 8000 });
+  await request('emit_events', { events: [{ type: 'extension_error', extensionPath: `command:desktop-retry-${internals.view.generation}-workflow-script`, event: 'command', error: 'late rejection' }] });
+  await new Promise(r => setTimeout(r, 250));
+  expect(backend.runs()[0].error).toBeUndefined();
+}, 20_000);
+
+it('workflow-guard: late extension errors after a new user task do not poison it', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(run.key);
+  await backend.prompt(run.key, '/orphanscript', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  await vi.waitFor(async () => { expect((await correctionIn(request)).length).toBe(1); }, { timeout: 8000 });
+  await vi.waitFor(async () => { expect(backend.runs()[0].status).toBe('idle'); }, { timeout: 8000 });
+  await backend.prompt(run.key, '完全无关的新任务', 'followUp');
+  await request('emit_events', { events: [{ type: 'extension_error', extensionPath: `command:desktop-retry-${internals.view.generation}-workflow-script`, event: 'command', error: 'stale rejection' }] });
+  await new Promise(r => setTimeout(r, 250));
+  expect(backend.runs()[0].error).toBeUndefined();
+}, 20_000);
+
+it('workflow-guard: correction failure still settles visibly when permission restore throws', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pairFixture });
+  const internals = (backend as any).active.get(run.key);
+  internals.orchestrator.taskId = 'wf-t1';
+  internals.orchestrator.machine.begin('wf-t1');
+  internals.workflowScript = { errorSeen: false, candidate: false, corrected: true, evaluated: true, last: 'corrected', pendingCorrection: 'tok-1' };
+  (backend as any).setEffectiveMode = async () => { throw new Error('请先处理待确认操作，再切换访问模式。'); };
+  // 修前：这里以 unhandled rejection 失败——任务已取消但 UI 永远看不到收口。
+  await (backend as any).failWorkflowScriptCorrection(internals, 'injected');
+  expect(internals.workflowScript?.pendingCorrection).toBeUndefined();
+  expect(backend.runs()[0].error).toContain('子代理未启动');
+  expect(internals.orchestrator.machine.task('wf-t1')?.phase).toBe('cancelled');
+}, 20_000);
+
+it('workflow-guard: escalated settlement still emits when permission restore throws', async () => {
+  const { root, backend, events } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask', orchestrator: pairFixture });
+  const internals = (backend as any).active.get(run.key);
+  internals.orchestrator.taskId = 'wf-t2';
+  internals.orchestrator.machine.begin('wf-t2');
+  (backend as any).setEffectiveMode = async () => { throw new Error('请先处理待确认操作，再切换访问模式。'); };
+  await (backend as any).advanceOrchestrator(internals, undefined, 'escalated');
+  expect(internals.orchestrator.machine.task('wf-t2')?.phase).toBe('cancelled');
+  const lastOrch = [...events].reverse().find(e => e.type === 'run' && e.run.orchestrator);
+  expect(lastOrch?.run.orchestrator?.phase).toBe('cancelled');
+}, 20_000);
+
+it('workflow-guard: a failed-then-successful subagent turn with a clean answer is never corrected', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(run.key);
+  await backend.prompt(run.key, '/orphanscript-recovered', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  await vi.waitFor(async () => { expect(backend.runs()[0].status).toBe('idle'); }, { timeout: 8000 });
+  await new Promise(r => setTimeout(r, 300));
+  expect(await correctionIn(request)).toEqual([]);
+  expect(backend.runs()[0].error).toBeUndefined();
+}, 20_000);
+
+// 真实链路里 automation 靠 index.ts broadcast() 订阅 backend 外发通道；测试自建同等接线
+// （与 setupWithReadCounting 同风格：自己构造 PiBackend，sink 同时喂 events 与 service）。
+function setupWithAutomation() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-auto-be-')); roots.push(root);
+  const owned = path.join(root, 'desktop'); fs.mkdirSync(owned, { recursive: true });
+  const index = new SessionIndex([root, owned], owned);
+  const events: PiEvent[] = [];
+  let service: AutomationService | undefined;
+  const backend = new PiBackend({ executable: path.resolve('tests/fixtures/fake-pi.mjs'), version: '0.85.1', supported: true, agentDir: root, sessionDirs: [root], diagnostics: [] }, index, owned, path.resolve('extensions/desktop-policy/index.mjs'), e => { events.push(structuredClone(e)); service?.onPiEvent(e); });
+  backends.push(backend);
+  service = new AutomationService(path.join(root, 'automation.json'), () => backend, () => index, () => {}, () => Date.now());
+  automationServices.push(service);
+  return { root, owned, index, events, backend, service: service! };
+}
+
+// 复用一条活跃会话投递（与线上「自动化跑在用户当前会话」同构）：run 收尾不关会话，
+// prompt_log 全程可读，时序判定不靠抢在关闭前轮询。
+it('workflow-guard: automation waits for the correction to settle before running the next step', async () => {
+  const { root, backend, service } = setupWithAutomation();
+  const session = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(session.key);
+  const client = (backend as any).active.get(session.key).client;
+  const log = async () => (await client.request('prompt_log')) as { message: string }[];
+  const wf = service.saveWorkflow({ id: '', name: '复核工作流', description: '', whenToUse: '', scope: 'project', cwd: root, parameters: [],
+    steps: [{ id: '', name: '复核', prompt: 'ORPHAN-SCRIPT-CASE 复核子代理产出' }, { id: '', name: '总结', prompt: '总结复核结论' }], updatedAt: 0 });
+  service.runWorkflow({ id: wf.id, cwd: root, args: {}, permission: 'ask', sessionMode: 'reuse' });
+  const run0 = () => service.snapshot().runs[0];
+  await vi.waitFor(() => expect(run0()?.sessionKey).toBe(session.key), { timeout: 8000 });
+  await vi.waitFor(async () => { expect((await log()).some(e => e.message.includes('-workflow-script'))).toBe(true);
+ }, { timeout: 8000 });
+    // 修前（实测）：孤儿回合一结算宿主就广播完成，第二步在纠正回合开始前被投递、第一步误判成功；
+  // fake-pi 对提前的第二步显式回 stopReason=error（STEP2-EARLY），故修前本用例必然失败。
+  await vi.waitFor(async () => { expect(run0()?.status).toBe('succeeded'); }, { timeout: 15000 });
+  const entries = await log();
+  expect(entries.length).toBe(3);
+  expect(entries[0].message).toContain('ORPHAN-SCRIPT-CASE');
+  expect(entries[1].message).toContain('-workflow-script');
+  expect(entries[2].message).toContain('总结');
+  expect(run0()?.steps.map(s => s.status)).toEqual(['succeeded', 'succeeded']);
+}, 30_000);
+
+it('workflow-guard: automation marks the step failed and stops when the correction is rejected', async () => {
+  const { root, backend, service } = setupWithAutomation();
+  const session = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(session.key);
+  const client = (backend as any).active.get(session.key).client;
+  const log = async () => (await client.request('prompt_log')) as { message: string }[];
+  const wf = service.saveWorkflow({ id: '', name: '拒绝工作流', description: '', whenToUse: '', scope: 'project', cwd: root, parameters: [],
+    steps: [{ id: '', name: '复核', prompt: 'ORPHAN-REJECT-CASE 复核子代理产出' }, { id: '', name: '总结', prompt: '总结复核结论' }], updatedAt: 0 });
+  service.runWorkflow({ id: wf.id, cwd: root, args: {}, permission: 'ask', sessionMode: 'reuse' });
+  const run0 = () => service.snapshot().runs[0];
+  await vi.waitFor(() => expect(run0()?.sessionKey).toBe(session.key), { timeout: 8000 });
+  // 修前：第一步被提前判成功、第二步照常投递（假交付）。修后：明确失败且不推进。
+  await vi.waitFor(async () => { expect(run0()?.status).toBe('failed'); }, { timeout: 15000 });
+  expect(run0()?.steps.map(s => s.status)).toEqual(['failed', 'pending']);
+  expect(run0()?.error).toContain('自动纠正失败');
+  const entries = await log();
+  expect(entries.length).toBe(2);
+  expect(entries[1].message).toContain('-workflow-script');
+}, 30_000);
+
+// ── 复核补齐：二次孤儿/丢失结算的自动化时序、纠正归属、桥就绪前提 ──────────
+it('workflow-guard: automation never advances when the correction turn prints the script again', async () => {
+  const { root, backend, service } = setupWithAutomation();
+  const session = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(session.key);
+  const client = (backend as any).active.get(session.key).client;
+  const log = async () => (await client.request('prompt_log')) as { message: string }[];
+  const wf = service.saveWorkflow({ id: '', name: '再犯工作流', description: '', whenToUse: '', scope: 'project', cwd: root, parameters: [],
+    steps: [{ id: '', name: '复核', prompt: 'ORPHAN-ALWAYS-CASE 复核子代理产出' }, { id: '', name: '总结', prompt: '总结复核结论' }], updatedAt: 0 });
+  service.runWorkflow({ id: wf.id, cwd: root, args: {}, permission: 'ask', sessionMode: 'reuse' });
+  const run0 = () => service.snapshot().runs[0];
+  await vi.waitFor(() => expect(run0()?.sessionKey).toBe(session.key), { timeout: 8000 });
+  await vi.waitFor(async () => { expect(run0()?.status).toBe('failed'); }, { timeout: 15000 });
+  // 修前（实测）：升级错误被后面的成功结算盖掉 → 第一步记 succeeded、第二步照投。
+  expect(run0()?.steps.map(s => s.status)).toEqual(['failed', 'pending']);
+  expect(run0()?.error).toContain('子代理未启动');
+  const entries = await log();
+  expect(entries.filter(e => e.message.includes('-workflow-script'))).toHaveLength(1);
+  expect(entries.filter(e => e.message.includes('总结'))).toHaveLength(0);
+}, 30_000);
+
+it('workflow-guard: automation still finishes when the correction turn loses agent_settled', async () => {
+  const { root, backend, service, events } = setupWithAutomation();
+  const session = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(session.key);
+  const client = (backend as any).active.get(session.key).client;
+  const wf = service.saveWorkflow({ id: '', name: '丢失结算工作流', description: '', whenToUse: '', scope: 'project', cwd: root, parameters: [],
+    steps: [{ id: '', name: '复核', prompt: 'ORPHAN-FORCE-OK-CASE 复核子代理产出' }, { id: '', name: '总结', prompt: '总结复核结论' }], updatedAt: 0 });
+  service.runWorkflow({ id: wf.id, cwd: root, args: {}, permission: 'ask', sessionMode: 'reuse' });
+  const run0 = () => service.snapshot().runs[0];
+  await vi.waitFor(() => expect(run0()?.sessionKey).toBe(session.key), { timeout: 8000 });
+  // 修前（实测）：被扣下的结算只在真实 agent_settled 时才补发，forceSettle 收尾不发信号 → 永挂 running。
+  await vi.waitFor(async () => { expect(run0()?.status).toBe('succeeded'); }, { timeout: 15000 });
+  expect(run0()?.steps.map(s => s.status)).toEqual(['succeeded', 'succeeded']);
+  const log = (await client.request('prompt_log')) as { message: string }[];
+  expect(log.filter(e => e.message.includes('-workflow-script')), 'prompt_log').toHaveLength(1);
+  // forceSettle 补发恰好一次：缺发会永挂，重复会双重结算下一步。
+  expect(events.filter(e => e.type === 'rpc' && (e.event as any)?.type === 'agent_settled' && (e.event as any).source === 'desktop-force-settle'), 'fs=' + JSON.stringify(events.filter(e=>e.type==='rpc').map(e=>(e.event as any).type+((e.event as any).source?':'+(e.event as any).source:'')))).toHaveLength(1);
+}, 30_000);
+
+it('workflow-guard: automation fails cleanly when a repeated orphan turn settles via forceSettle', async () => {
+  const { root, backend, service, events } = setupWithAutomation();
+  const session = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(session.key);
+  const client = (backend as any).active.get(session.key).client;
+  const wf = service.saveWorkflow({ id: '', name: '强制收口工作流', description: '', whenToUse: '', scope: 'project', cwd: root, parameters: [],
+    steps: [{ id: '', name: '复核', prompt: 'ORPHAN-FORCE-BAD-CASE 复核子代理产出' }, { id: '', name: '总结', prompt: '总结复核结论' }], updatedAt: 0 });
+  service.runWorkflow({ id: wf.id, cwd: root, args: {}, permission: 'ask', sessionMode: 'reuse' });
+  const run0 = () => service.snapshot().runs[0];
+  await vi.waitFor(() => expect(run0()?.sessionKey).toBe(session.key), { timeout: 8000 });
+  await vi.waitFor(async () => { expect(run0()?.status).toBe('failed'); }, { timeout: 15000 });
+  expect(run0()?.steps.map(s => s.status)).toEqual(['failed', 'pending']);
+  expect(run0()?.error).toContain('子代理未启动');
+  const log = (await client.request('prompt_log')) as { message: string }[];
+  expect(log.filter(e => e.message.includes('总结'))).toHaveLength(0);
+  // 升级失败同样经 forceSettle 恰好补发一次终态信号。
+  expect(events.filter(e => e.type === 'rpc' && (e.event as any)?.type === 'agent_settled' && (e.event as any).source === 'desktop-force-settle')).toHaveLength(1);
+}, 30_000);
+
+it('workflow-guard: a late settlement from the held turn cannot finish the next automation step', async () => {
+  const { root, backend, service, events } = setupWithAutomation();
+  const session = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(session.key);
+  const client = (backend as any).active.get(session.key).client;
+  const log = async () => (await client.request('prompt_log')) as { message: string }[];
+  const wf = service.saveWorkflow({ id: '', name: '迟到结算工作流', description: '', whenToUse: '', scope: 'project', cwd: root, parameters: [],
+    steps: [{ id: '', name: '复核', prompt: 'ORPHAN-LATESETTLE-CASE 复核子代理产出' }, { id: '', name: '总结', prompt: '总结复核结论' }], updatedAt: 0 });
+  service.runWorkflow({ id: wf.id, cwd: root, args: {}, permission: 'ask', sessionMode: 'reuse' });
+  const run0 = () => service.snapshot().runs[0];
+  // 观察点：无 source 的迟到真实结算到来时，是否直接结算了等待中的第二步。
+  // fixture 在第二步回合开始前注入一条上一回合遗留的迟到结算（修前它会把下一步误判完成）。
+  let staleSeen = 0; let staleResolvedStep2: boolean | undefined;
+  let waiterCount = 0; let step2SettledBy: 'resolve' | 'reject' | undefined;
+  const waiters = (service as any).waiters as Map<string, { resolve: () => void; reject: (e: unknown) => void }>;
+  const origWaitersSet = waiters.set.bind(waiters);
+  waiters.set = (k, v) => {
+    waiterCount += 1;
+    if (waiterCount === 2) { // 第二个 waiter = 本 run 的第二步
+      const origResolve = v.resolve.bind(v); const origReject = v.reject.bind(v);
+      v.resolve = () => { step2SettledBy = 'resolve'; origResolve(); };
+      v.reject = (e: unknown) => { step2SettledBy = 'reject'; origReject(e); };
+    }
+    return origWaitersSet(k, v);
+  };
+  const origOnPi = service.onPiEvent.bind(service);
+  service.onPiEvent = (e: Parameters<AutomationService['onPiEvent']>[0]) => {
+    if (e.type === 'rpc' && (e.event as any)?.type === 'agent_settled' && !(e.event as any).source && e.key === session.key) {
+      staleSeen += 1;
+      if (staleSeen === 1) { origOnPi(e); staleResolvedStep2 = step2SettledBy === 'resolve'; return; }
+    }
+    origOnPi(e);
+  };
+  await vi.waitFor(() => expect(run0()?.sessionKey).toBe(session.key), { timeout: 8000 });
+  await vi.waitFor(async () => { expect(run0()?.status).toBe('succeeded'); }, { timeout: 20000 });
+  expect(run0()?.steps.map(s => s.status)).toEqual(['succeeded', 'succeeded']);
+  // 修前（实测）：迟到结算直接替第二步收尾。修后它必须被忽略，第二步只由自己的回合结算。
+  expect(staleResolvedStep2).toBe(false);
+  expect(step2SettledBy).toBe('resolve');
+  expect(staleSeen).toBeGreaterThanOrEqual(2); // 迟到结算 + 第二步自己的结算
+
+}, 30_000);
+
+it('workflow-guard: a late RPC failure cannot abort a correction turn that already started', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(run.key);
+  const internals = (backend as any).active.get(run.key);
+  const orig = internals.client.request.bind(internals.client);
+  internals.client.request = async (method: string, params?: any, timeout?: number) => {
+    if (method === 'prompt' && typeof params?.message === 'string' && params.message.includes('-workflow-script')) {
+      void orig(method, params, timeout); // 命令被接受、纠正回合照常跑
+      return new Promise((_res, rej) => setTimeout(() => rej(new Error('发送确认超时')), 150)); // 回执迟到才失败
+    }
+    return orig(method, params, timeout);
+  };
+  await backend.prompt(run.key, '/orphanscript', 'followUp');
+  const request = orig;
+  await vi.waitFor(async () => { expect(((await request('prompt_log')) as { message: string }[]).some(e => e.message.includes('-workflow-script'))).toBe(true); }, { timeout: 8000 });
+  await vi.waitFor(async () => { expect(backend.runs()[0].status).toBe('idle'); }, { timeout: 8000 });
+  await new Promise(r => setTimeout(r, 400));
+  // 修前（实测）：catch 不看归属，把已在正常执行的纠正回合判成失败并伪造错误卡。
+  expect(backend.runs()[0].error).toBeUndefined();
+}, 20_000);
+
+it('workflow-guard: without the continuation bridge, correction is not dispatched and the turn fails visibly', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(run.key);
+  const internals = (backend as any).active.get(run.key);
+  // 桥未就绪：内部命令不会被注册，若仍下发就会被 pi 当成普通用户输入喂给模型。
+  // 在首个 prompt 之前标记桥不可用，触发 fail-closed 分支。
+  internals.retryReady = false;
+  const request = internals.client.request.bind(internals.client);
+  await backend.prompt(run.key, '/orphanscript', 'followUp');
+  await vi.waitFor(async () => { expect(backend.runs()[0].error).toContain('子代理未启动'); }, { timeout: 8000 });
+  expect(backend.runs()[0].error).toContain('未就绪');
+  expect(backend.runs()[0].status).toBe('idle');
+  expect(await correctionIn(request)).toEqual([]);
+}, 20_000);
+
+it('workflow-guard: non-protocol subagent failures never arm the correction', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(run.key);
+  await backend.prompt(run.key, '/orphanscript-plainerr', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  await vi.waitFor(async () => { expect(backend.runs()[0].status).toBe('idle'); }, { timeout: 8000 });
+  await new Promise(r => setTimeout(r, 300));
+  // 修前（实测）：任何 subagent 失败都算「协议失败」，连 agent 不可用也会触发纠正。
+  expect(await correctionIn(request)).toEqual([]);
+  expect(backend.runs()[0].error).toBeUndefined();
+}, 20_000);
+
+it('workflow-guard: a successful launch later in the turn clears correction eligibility', async () => {
+  const { root, backend } = setup();
+  const run = await backend.connect({ cwd: root, trustProject: false, permission: 'ask' });
+  await backend.refreshCommands(run.key);
+  await backend.prompt(run.key, '/orphanscript-recovered-script', 'followUp');
+  const internals = (backend as any).active.get(run.key);
+  const request = internals.client.request.bind(internals.client);
+  await vi.waitFor(async () => { expect(backend.runs()[0].status).toBe('idle'); }, { timeout: 8000 });
+  await new Promise(r => setTimeout(r, 300));
+  // 修前（实测）：协议报错后模型已改用独立调用并成功，末条贴脚本仍被当孤儿纠正。
+  expect(await correctionIn(request)).toEqual([]);
+  expect(backend.runs()[0].error).toBeUndefined();
+}, 20_000);
