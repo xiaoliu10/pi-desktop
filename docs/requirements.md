@@ -853,7 +853,7 @@
 - 「适应窗口」时，内嵌网页填满地址栏下方的可用视口，并随面板尺寸调整。固定视口仍按预设显示。`tests/browser-viewport.electron.cjs` 在真实 Electron 中核对网页与容器尺寸。
 - 右键链接：弹出菜单，含「在侧栏浏览器中打开」（默认项）与「用系统浏览器打开」；点后者才 `window.open`，且不重复进侧栏。
 - 兜底：无接收方（`BrowserPanel` 从未挂载、或 replica 单独渲染/测试环境）时退回系统浏览器，链接绝不「点了没反应」。
-- 非 `http(s)`（`file://` 交付文件等）行为不变：仍走 `openLocalFile`，右键不弹菜单。
+- 非 `http(s)` 按协议分流：`file://` 交付文件左键走预览通道（有 `onOpenFile` 时进侧栏预览，无通道时退化 `openLocalFile`）；右键弹 `file://` 菜单——「在侧栏预览」（仅有预览通道时）+「用系统默认应用打开」（始终存在）。其他无法解析为本地路径的协议不弹菜单，但仍 `preventDefault`，不留「点了没反应」的死链。
 - 回归：`tests/chat-link-sidebar.browser.cjs`（真实浏览器：默认侧栏 / 不走 window.open / 右键菜单存在 / 菜单项走系统浏览器）；`tests/chat-link-click.browser.cjs` 守「无顶层导航」。
 - **菜单可读性与样式来源**：外链与 `file://` 两种右键菜单共用 `.pi-linkmenu`，必须挂进 `.pireplica` 子树，且样式规则带 `.pireplica` 前缀——通用 `.pireplica button` 重置（`tokens.css`）会压掉未 scoped 的单类名规则。菜单项内边距 7px 10px、字号 13px、主项字重 500、hover 取 `--pi-bg-hover` 都要真实生效（`604b532` 原版布局本就正常，是宿主变更后才会被重置压掉）。明/暗两套主题下**每个**菜单项真实渲染前景与背景的 WCAG 对比度 ≥ 4.5，且文字颜色随主题变化（604b532 实测基线：明暗均 **1.21:1**，浅字 `rgb(230,234,242)` 压白底 `rgb(255,255,255)`，两套主题同样不可读；修复后亮色 16.8:1 / 暗色 16.1:1）。改菜单宿主、`.pi-linkmenu` 选择器优先级，或新增共用该菜单样式的浮层时必须同步本条；回归 `tests/linkmenu-contrast.browser.cjs`（菜单由 React 渲染的 `.pireplica` 内、经真实 ChatMarkdown 右键打开；逐菜单项对比度 + 宿主 + 布局属性 + hover 规则 + `file://` 菜单；另守“手工插入 React 托管容器的菜单在流式重渲染后存活”与点击项/外部按下/Esc/切视图广播四种收起路径）。
 
