@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -130,60 +130,146 @@ describe('registerDesktopPlan: 内置副本让位', () => {
   });
 });
 
-describe('registerAnswerTool: 纯问答声明的回合终止语义', () => {
-  /** 造一个只读到指定分支的扩展 ctx：工具只能靠转写判「本轮是否已给出正文」。 */
-  function ctxWith(branch: unknown[]) {
-    const tools: Array<{ name: string; execute: (...a: any[]) => Promise<any> }> = [];
-    registerAnswerTool({ registerTool: (t: any) => tools.push(t) } as any);
-    const tool = tools.find(t => t.name === ANSWER_TOOL_NAME)!;
-    return { tool, ctx: { sessionManager: { getBranch: () => branch } } };
-  }
-  const assistant = (id: string, content: unknown[]) => ({ type: 'message', message: { role: 'assistant', content } });
+describe('registerAnswerTool: 答完声明的批次早停判定', () => {
+  // 早停只属于编排会话：显式给出编排环境，别依赖进程默认值（本文件单独跑时 env 可能没设）。
+  beforeEach(() => { vi.stubEnv('PI_DESKTOP_ORCHESTRATOR', '1'); });
 
-  it('声明那条消息已带正文 → terminate:true，不让工具结果再请求一轮模型', async () => {
-    const { tool, ctx } = ctxWith([assistant('m1', [{ type: 'text', text: '98 的因数是 1、2、7、14、49、98。' }, { type: 'toolCall', id: 'c1', name: ANSWER_TOOL_NAME, arguments: {} }])]);
-    const result = await tool.execute('c1', {}, undefined, undefined, ctx);
-    expect(result.terminate).toBe(true);
+  /**
+   * 造一套「注册即抓取」的假 pi：同时收工具定义与 tool_execution_end 监听器。
+   * 早停由监听器就地改 event.result（pi 批次判定读的是同一个对象引用），所以测试必须驱动
+   * 事件，而不是只看 execute() 的返回值。
+   */
+  function harness(branch: unknown[]) {
+    const tools: Array<{ name: string; execute: (...a: any[]) => Promise<any> }> = [];
+    const handlers: Array<(event: any, ctx: any) => void> = [];
+    registerAnswerTool({
+      registerTool: (t: any) => tools.push(t),
+      on: (event: string, handler: any) => { if (event === 'tool_execution_end') handlers.push(handler); },
+    } as any);
+    const ctx = { sessionManager: { getBranch: () => branch } };
+    const end = (toolName: string, toolCallId: string, result: any = {}, isError = false) => {
+      const event: any = { toolName, toolCallId, result, isError };
+      handlers.forEach(h => h(event, ctx));
+      return event.result;
+    };
+    return { tools, handlers, ctx, end };
+  }
+  const assistant = (parts: unknown[]) => ({ type: 'message', message: { role: 'assistant', content: parts } });
+  const user = (text: string) => ({ type: 'message', message: { role: 'user', content: [{ type: 'text', text }] } });
+  const call = (id: string, name: string) => ({ type: 'toolCall', id, name, arguments: {} });
+  const say = (text: string) => ({ type: 'text', text });
+
+  it('声明工具本身无副作用：只回确认文本，不带 terminate 标记（早停由事件授权）', async () => {
+    const h = harness([user('q'), assistant([say('答完了。'), call('c1', ANSWER_TOOL_NAME)])]);
+    const result = await h.tools.find(t => t.name === ANSWER_TOOL_NAME)!.execute();
     expect(result.details).toEqual({ answered: true });
     expect(result.content).toEqual([{ type: 'text', text: '已声明：问题已答完，无需派发执行。' }]);
+    expect('terminate' in result).toBe(false);
     expect('isError' in result).toBe(false); // 不能把收口声明当失败上报（会误进错误卡与重试组）
   });
 
-  // 没正文就终止会丢掉回答：模型此时还需要一个回合把答案写出来。
-  it('声明那条消息无正文 → 保留工具后续跑', async () => {
-    const { tool, ctx } = ctxWith([assistant('m1', [{ type: 'toolCall', id: 'c1', name: ANSWER_TOOL_NAME, arguments: {} }])]);
-    expect((await tool.execute('c1', {}, undefined, undefined, ctx)).terminate).toBe(false);
+  // 正文 + 独立声明：这条结果拿到 terminate，pi 就不会再发一轮工具结果请求。
+  it('编排会话里正文后的独立声明 → 授权早停', async () => {
+    const h = harness([user('q'), assistant([say('正因数是 1、2、7、14、49、98。'), call('c1', ANSWER_TOOL_NAME)])]);
+    expect(h.end(ANSWER_TOOL_NAME, 'c1', { content: [], details: { answered: true } }).terminate).toBe(true);
+  });
+
+  // 同批混入顺手记的清单：清单结果也必须拿到 terminate，否则 pi 的 shouldTerminateToolBatch
+  // 判到「有非终止结果」→ 整批不早停 → 多一次旧上下文请求（2026-12-23 复核指出的 P1）。
+  it('同批的清单结果一起授权，混批也能收口', async () => {
+    const h = harness([user('q'), assistant([say('约 20-30%。'), call('p1', PLAN_TOOL_NAME), call('a1', ANSWER_TOOL_NAME)])]);
+    expect(h.end(PLAN_TOOL_NAME, 'p1', { content: [], details: { plan: [] } }).terminate).toBe(true);
+    expect(h.end(ANSWER_TOOL_NAME, 'a1', { content: [], details: { answered: true } }).terminate).toBe(true);
+  });
+
+  // 清单先于声明结束也要成立：判定只看「发起这次调用的那条消息」，不依赖事件顺序。
+  it('清单在声明之前结束同样授权', async () => {
+    const h = harness([user('q'), assistant([call('p1', PLAN_TOOL_NAME), say('答案。'), call('a1', ANSWER_TOOL_NAME)])]);
+    expect(h.end(PLAN_TOOL_NAME, 'p1', { content: [], details: { plan: [] } }).terminate).toBe(true);
+  });
+
+  // 阶段隔离：编排续跑回合（执行/复核/接管/结论）里误调声明不得截断该回合。
+  it('编排续跑回合开启的批次不授权（执行者不得被一句声明掐掉）', async () => {
+    const branch = [
+      user('task'),
+      { type: 'custom_message', customType: 'desktop-orchestrator-continue', content: '按计划执行', details: { role: 'executor', reason: 'plan-written' } },
+      assistant([say('我顺手声明一下。'), call('a1', ANSWER_TOOL_NAME)]),
+    ];
+    const h = harness(branch);
+    expect(h.end(ANSWER_TOOL_NAME, 'a1', { content: [], details: { answered: true } }).terminate).toBeUndefined();
+    expect(h.end(PLAN_TOOL_NAME, 'p1', { content: [], details: { plan: [] } }).terminate).toBeUndefined();
+  });
+
+  // 续跑之后用户又发了新问题：新回合由用户开启，收口能力必须恢复（不能被旧续跑消息永久挡掉）。
+  it('续跑之后的新用户提问恢复授权', async () => {
+    const branch = [
+      user('task'),
+      { type: 'custom_message', customType: 'desktop-orchestrator-continue', content: '复核', details: { role: 'planner' } },
+      user('那它们的和呢？'),
+      assistant([say('和是 171。'), call('a2', ANSWER_TOOL_NAME)]),
+    ];
+    expect(harness(branch).end(ANSWER_TOOL_NAME, 'a2', { content: [], details: { answered: true } }).terminate).toBe(true);
+  });
+
+  it('非编排会话不授权（普通会话误调不得截断用户回合）', async () => {
+    vi.stubEnv('PI_DESKTOP_ORCHESTRATOR', '0');
+    const h = harness([user('q'), assistant([say('答完了。'), call('c1', ANSWER_TOOL_NAME)])]);
+    expect(h.end(ANSWER_TOOL_NAME, 'c1', { content: [], details: { answered: true } }).terminate).toBeUndefined();
+  });
+
+  it('无正文的声明保留续跑（模型还没回答，不能掐掉）', async () => {
+    const h = harness([user('q'), assistant([call('c1', ANSWER_TOOL_NAME)])]);
+    expect(h.end(ANSWER_TOOL_NAME, 'c1', { content: [], details: { answered: true } }).terminate).toBeUndefined();
   });
 
   it('空白正文不算已回答', async () => {
-    const { tool, ctx } = ctxWith([assistant('m1', [{ type: 'text', text: '   \n ' }, { type: 'toolCall', id: 'c1', name: ANSWER_TOOL_NAME, arguments: {} }])]);
-    expect((await tool.execute('c1', {}, undefined, undefined, ctx)).terminate).toBe(false);
+    const h = harness([user('q'), assistant([say('   \n '), call('c1', ANSWER_TOOL_NAME)])]);
+    expect(h.end(ANSWER_TOOL_NAME, 'c1', { content: [], details: { answered: true } }).terminate).toBeUndefined();
   });
 
-  // 按 toolCallId 定位发起本次调用的那条消息，而不是取「最后一条 assistant」：晚到的其他
-  // 正文不能替一个无正文的声明收口（否则用户看不到回答）。
-  it('取发起调用的那条消息，不取最后一条 assistant', async () => {
-    const { tool, ctx } = ctxWith([
-      assistant('m-issue', [{ type: 'toolCall', id: 'c1', name: ANSWER_TOOL_NAME, arguments: {} }]),
-      assistant('m-later', [{ type: 'text', text: '晚到的另一条正文（不是本轮答案）' }]),
+  // 声明必须与这次调用同属一条消息：旧回合的声明不能替本批清单收口。
+  it('只认同一条消息里的声明，不认上一回合的', async () => {
+    const h = harness([
+      user('q'),
+      assistant([say('上一轮答案。'), call('old', ANSWER_TOOL_NAME)]),
+      assistant([call('p2', PLAN_TOOL_NAME)]),
     ]);
-    expect((await tool.execute('c1', {}, undefined, undefined, ctx)).terminate).toBe(false);
-    // 反过来：发起调用的那条消息自己带正文 → 允许收口（即使它不是分支最后一条）
-    const pair = ctxWith([
-      assistant('m-issue', [{ type: 'text', text: '正因数是 1、2、7、14、49、98。' }, { type: 'toolCall', id: 'c2', name: ANSWER_TOOL_NAME, arguments: {} }]),
-      assistant('m-later', [{ type: 'toolCall', id: 'c3', name: 'other_tool', arguments: {} }]),
+    expect(h.end(PLAN_TOOL_NAME, 'p2', { content: [], details: { plan: [] } }).terminate).toBeUndefined();
+    // 反过来：本条消息自带声明 → 授权（即使它不是分支最后一条）
+    const pair = harness([
+      user('q'),
+      assistant([say('正因数是 1、2、7、14、49、98。'), call('a2', ANSWER_TOOL_NAME)]),
+      assistant([call('other', 'read')]),
     ]);
-    expect((await pair.tool.execute('c2', {}, undefined, undefined, pair.ctx)).terminate).toBe(true);
+    expect(pair.end(ANSWER_TOOL_NAME, 'a2', { content: [], details: { answered: true } }).terminate).toBe(true);
+  });
+
+  it('失败结果与无关工具一律不授权', async () => {
+    const h = harness([user('q'), assistant([say('答完了。'), call('a1', ANSWER_TOOL_NAME)])]);
+    expect(h.end(ANSWER_TOOL_NAME, 'a1', { content: [], isError: true }, true).terminate).toBeUndefined();
+    expect(h.end('read', 'r1', { content: [] }).terminate).toBeUndefined();
   });
 
   // fail-safe：读不到转写宁可多发一次请求（旧行为），也不能静默吞掉回答。
-  it('sessionManager 不可用 → fail-safe 保留续跑', async () => {
-    const tools: Array<{ name: string; execute: (...a: any[]) => Promise<any> }> = [];
-    registerAnswerTool({ registerTool: (t: any) => tools.push(t) } as any);
-    const tool = tools.find(t => t.name === ANSWER_TOOL_NAME)!;
-    expect((await tool.execute('c1', {}, undefined, undefined, undefined as any)).terminate).toBe(false);
-    const throwing = { sessionManager: { getBranch: () => { throw new Error('transcript unavailable'); } } };
-    expect((await tool.execute('c1', {}, undefined, undefined, throwing as any)).terminate).toBe(false);
+  it('转写不可用时保留续跑', () => {
+    const handlers: Array<(event: any, ctx: any) => void> = [];
+    registerAnswerTool({
+      registerTool: () => {},
+      on: (event: string, handler: any) => { if (event === 'tool_execution_end') handlers.push(handler); },
+    } as any);
+    const grant = (ctx: any) => {
+      const event: any = { toolName: ANSWER_TOOL_NAME, toolCallId: 'c1', result: {}, isError: false };
+      handlers.forEach(h => h(event, ctx));
+      return event.result.terminate;
+    };
+    expect(grant(undefined as any)).toBeUndefined();
+    expect(grant({ sessionManager: { getBranch: () => { throw new Error('transcript unavailable'); } } })).toBeUndefined();
+  });
+
+  it('监听器注册在 tool_execution_end（早停必须赶在 pi 批次判定前落定）', () => {
+    const events: string[] = [];
+    registerAnswerTool({ registerTool: () => {}, on: (event: string) => events.push(event) } as any);
+    expect(events).toContain('tool_execution_end');
   });
 });
 

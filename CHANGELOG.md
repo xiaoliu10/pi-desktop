@@ -7,11 +7,11 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 ### English
 
-- A finished answer no longer talks to itself into a second reply. In an orchestrated session, once the planner had answered a plain question and declared it done, the tool result was fed back for one more model request. In one unusually long real session, that extra request treated an earlier image as current input, rewrote a task that was already finished, and appended an unrelated reply under the answer. Declaring "question answered" now closes the turn when the answer text is already present: the answer you saw stays the last word, and queued follow-up questions are still delivered normally.
+- A finished answer no longer talks to itself into a second reply. In an orchestrated session, once the planner had answered a plain question and declared it done, the tool result was fed back for one more model request. In one unusually long real session, that extra request treated an earlier image as current input, rewrote a task that was already finished, and appended an unrelated reply under the answer. Declaring "question answered" now closes that turn — including the case where the planner jotted a task checklist in the same reply — so the answer you saw stays the last word. Queued follow-up questions are still delivered normally, and a stray declaration in a later working round no longer cuts that round short.
 
 ### 中文
 
-- 回答完毕后不再“自己接着说话”。编排会话里，规划者答完一个普通问题并声明已答完后，工具结果会再触发一次模型请求。一次超长真实会话中，这轮多余请求把较早的图片当成当前输入，重写已经完成的任务，并在答案后面补了一段无关回复。现在答案正文已经生成时，声明「问题已答完」会直接收口本回合：你看到的答案就是最后一句，而排队发送的追问仍会正常送达。
+- 回答完毕后不再“自己接着说话”。编排会话里，规划者答完一个普通问题并声明已答完后，工具结果会再触发一次模型请求。一次超长真实会话中，这轮多余请求把较早的图片当成当前输入，重写已经完成的任务，并在答案后面补了一段无关回复。现在声明「问题已答完」会收口这一回合——包括规划者同回合顺手记了任务清单的情况——你看到的答案就是最后一句；排队发送的追问仍会正常送达；后续工作回合里误调该声明，也不会再把那一回合提前掐断。
 
 ## [0.1.76] - 2026-12-22
 
