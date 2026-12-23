@@ -266,6 +266,34 @@ describe('registerAnswerTool: 答完声明的批次早停判定', () => {
     expect(grant({ sessionManager: { getBranch: () => { throw new Error('transcript unavailable'); } } })).toBeUndefined();
   });
 
+  // 嵌套调用（ctx.executeTool / codemode 脚本内部发起）也会发 tool_execution_end，并带
+  // parentToolCallId（pi 1.11.0 nested-tool-calls.js:157 → agent-session.js:512 原样转发）。
+  // 它不是模型直接发起的声明、也不进转写，因此绝不能替外层批次收口：守卫必须是显式的，
+  // 不能依赖「嵌套 id 不在转写里」这个巧合（外层若真有同形 id 就会误授权）。
+  it('嵌套调用结束事件一律不授权（子调用不得掐掉外层批次）', async () => {
+    const handlers: Array<(event: any, ctx: any) => void> = [];
+    registerAnswerTool({
+      registerTool: () => {},
+      on: (event: string, handler: any) => { if (event === 'tool_execution_end') handlers.push(handler); },
+    } as any);
+    // 外层消息本身满足「正文 + 声明」——嵌套的清单/声明结果仍不得拿到 terminate
+    const branch = [
+      { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'q' }] } },
+      { type: 'message', message: { role: 'assistant', content: [
+        { type: 'text', text: '答案。' },
+        { type: 'toolCall', id: 'a1', name: ANSWER_TOOL_NAME, arguments: {} },
+      ] } },
+    ];
+    const ctx = { sessionManager: { getBranch: () => branch } };
+    const grant = (event: any) => { handlers.forEach(h => h(event, ctx)); return event.result.terminate; };
+    // 嵌套声明：形状与顶层声明一致（同 id、同批有正文），只有 parentToolCallId 能区分
+    expect(grant({ toolName: ANSWER_TOOL_NAME, toolCallId: 'a1', parentToolCallId: 'outer', result: {}, isError: false })).toBeUndefined();
+    // 嵌套清单：同样拒绝
+    expect(grant({ toolName: PLAN_TOOL_NAME, toolCallId: 'p1', parentToolCallId: 'outer', result: {}, isError: false })).toBeUndefined();
+    // 顶层声明自身仍然授权（守卫不得误伤正常路径）
+    expect(grant({ toolName: ANSWER_TOOL_NAME, toolCallId: 'a1', result: {}, isError: false })).toBe(true);
+  });
+
   it('监听器注册在 tool_execution_end（早停必须赶在 pi 批次判定前落定）', () => {
     const events: string[] = [];
     registerAnswerTool({ registerTool: () => {}, on: (event: string) => events.push(event) } as any);

@@ -65,9 +65,10 @@ function turnOpenedByUser(branch) {
  * 该工具结果能否让本批提前收口：三个条件缺一不可。
  *
  * 1. 本回合由用户提问开启（见 turnOpenedByUser）。
- * 2. 发出这次调用的那条 assistant 消息里有答完声明：对清单调用要按 name 同批找到它，
+ * 2. 本次调用是模型直接发起的顶层调用（拒绝带 parentToolCallId 的嵌套结果）。
+ * 3. 发出这次调用的那条 assistant 消息里有答完声明：对清单调用要按 name 同批找到它，
  *    所以声明与清单必须属于同一条消息（旧回合的声明不算）。
- * 3. 那条消息已带非空正文——答案是用户已经看到的那段文字，工具后的请求除了误读没有产出。
+ * 4. 那条消息已带非空正文——答案是用户已经看到的那段文字，工具后的请求除了误读没有产出。
  *    无正文时模型还没回答，保留续跑让它把答案写出来。
  *
  * 为何不在工具定义里直接带 terminate：pi 只在「同批每个结果都为 terminate」时跳过续跑
@@ -109,9 +110,14 @@ export function registerAnswerTool(pi) {
   });
 
   // 早停在事件里授权，而不是在工具定义里：同一批的清单调用必须一起拿到 terminate，
-  // 而清单工具由 npm 包提供（内置副本与之逐行一致，不得单方面改定义）。pi 不为嵌套调用
-  // 发 tool_execution_end（runToolCall 不发事件），所以这里看到的都是模型直接发起的调用。
+  // 而清单工具由 npm 包提供（内置副本与之逐行一致，不得单方面改定义）。
+  // 时序成立的前提：agent-loop 在批次判定（shouldTerminateToolBatch）之前 await 完
+  // tool_execution_end，且事件里的 result 与 finalizedCalls 条目是同一对象引用。
   pi.on('tool_execution_end', (event, ctx) => {
+    // 嵌套调用（ctx.executeTool / codemode 内部）也发这个事件并带 parentToolCallId
+    // （pi 1.11.0 nested-tool-calls.js:157 → agent-session.js:512 原样转发）；它不是模型
+    // 直接发起的声明，不得替外层批次收口。
+    if (event?.parentToolCallId) return;
     if (event?.isError) return;
     if (event?.toolName !== ANSWER_TOOL_NAME && event?.toolName !== PLAN_TOOL_NAME) return;
     if (!closingDeclaration(ctx, event.toolCallId)) return;

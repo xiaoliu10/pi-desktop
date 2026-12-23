@@ -826,9 +826,9 @@ export class PiBackend {
       }
     }
     if (event.type === 'tool_execution_end' && run.orchestrator && !(event as any).isError) {
-      // 答完声明只在「用户提问开启的规划回合」里成立：pi 不为嵌套调用发 tool_execution_end
-      // （runToolCall 不发事件），所以这里的观测必然是模型直接发起的调用；阶段判定挡掉
-      // 执行/复核/接管/结论回合里的误调，避免把编排续跑当成「问题已答完」。
+      // 答完声明只在「用户提问开启的规划回合」里成立：嵌套调用（ctx.executeTool / codemode
+      // 内部）也带 tool_execution_end 与 parentToolCallId，不是模型直接发起的声明，一律忽略；
+      // 阶段判定再挡掉执行/复核/接管/结论回合里的误调，避免把编排续跑当成「问题已答完」。
       if (event.toolName === PLAN_TOOL_NAME) run.orchestrator.planToolCalls += 1;
       else if (event.toolName === ANSWER_TOOL_NAME
         && run.orchestrator.machine.task(run.orchestrator.taskId ?? '')?.phase === 'planning'

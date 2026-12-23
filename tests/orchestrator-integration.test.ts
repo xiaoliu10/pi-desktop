@@ -194,6 +194,27 @@ it.skipIf(!real)('a answered question in plan mode closes without waiting for pl
   expect(requests.every(x => x.model !== 'model-b')).toBe(true);
 }, 60000);
 
+// 嵌套发起的答完声明不得参与编排判定：pi 1.11.0 对 ctx.executeTool / codemode 内部调用也发
+// tool_execution_end 并带 parentToolCallId（nested-tool-calls.js:157 → agent-session.js:512）。
+// 这类调用不是模型直接发起的声明，若当成「已答完」会让 plan 模式跳过审批、把任务提前收口。
+it.skipIf(!real)('a declaration issued by a nested tool call never answers or approves the task', async () => {
+  const { root, backend, requests } = await harness((model, turnStart, turn) => {
+    if (model === 'model-a' && turnStart && turn === 1) return { deltas: [planCall('p1', '真正要实施的计划')], finish: 'tool_calls' };
+    return { deltas: [text('ok')], finish: 'stop' };
+  });
+  const r = await backend.connect({ cwd: root, permission: 'plan', executionMode: 'fullAccess', trustProject: false, orchestrator: PAIR });
+  await backend.prompt(r.key, '先调研再实施', 'followUp');
+  await vi.waitFor(() => expect(backend.runs()[0].status).toBe('idle'), { timeout: 30000 });
+  // 注入嵌套声明的结束事件（形状与顶层声明一致，只多一个 parentToolCallId）。
+  const live = (backend as any).active.get(r.key);
+  (backend as any).onEvent(live, { type: 'tool_execution_end', toolName: 'desktop_answer_complete', toolCallId: 'nested-a', parentToolCallId: 'outer', result: {}, isError: false });
+  await backend.prompt(r.key, '继续', 'followUp');
+  await vi.waitFor(() => expect(backend.runs()[0].planReady).toBe(true), { timeout: 30000 });
+  expect(backend.runs()[0].orchestrator?.phase).toBe('planning');
+  expect(backend.runs()[0].orchestrator!.handoffs.map(h => h.reason)).toEqual([]);
+  expect(requests.every(x => x.model !== 'model-b')).toBe(true);
+}, 90000);
+
 // 阶段隔离：答完声明只在「用户提问开启的规划回合」成立。执行者中途误调不得掐掉自己的实施
 // 回合（它后面的工具结果还得回读），也不得把任务判成 answered 提前收口。
 it.skipIf(!real)('a stray declaration during the executor round neither truncates it nor answers the task', async () => {
