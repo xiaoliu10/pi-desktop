@@ -251,7 +251,7 @@
 
 **回归触发**：改 `conversation-plan.ts`、主进程 `session-index.ts` 的 `lastPlan`；pi 的 `desktop_update_plan` 工具结果形态变化。
 
-**回归测试**：`tests/pi-conversation-status.test.ts`（渲染层轮次边界）、`tests/session-incremental-tail.test.ts` 的 `history.plan extraction`（主进程：跨 tail 窗口持久、全 completed/未完成旧清单均不残留、增量追加 user 立即过期、新轮次重建清单仍显示、畸形载荷不替换有效清单）。
+**回归测试**：`tests/pi-conversation-status.test.ts`（渲染层轮次边界）、`tests/session-incremental-tail.test.ts` 的 `history.plan extraction`（主进程：跨 tail 窗口持久、全 completed/未完成旧清单均不残留、增量追加 user 立即过期、新轮次重建清单仍显示、畸形载荷不替换有效清单）、`tests/plan-turn-boundary.browser.cjs` + `tests/fixtures/plan-turn.vite.config.ts`（真实 Chromium 端到端：主进程 `SessionIndex` 经 `ssrLoadModule` 解析真实会话文件后由 `/plan-turn-data.json` 下发，驱动真实 `ConversationStatusPanel`，断言跨轮为 `0/0` 空状态、同轮为 `1/8` 且逐行状态类名正确、实时清单优先于 fallback；把 `session-index.ts` 换回修复前版本即红，DOM 实测 `1/8` + 8 行）。
 
 ---
 
