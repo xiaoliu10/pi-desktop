@@ -4,6 +4,17 @@
 README 只保留最近版本摘要；本文件为完整记录。
 
 
+
+## [Unreleased]
+
+### English
+
+- The task progress panel no longer shows an earlier task's checklist as if it were the current one. The main-process fallback only discarded a previous round's plan when every step was completed, so an unfinished checklist survived across later requests: after the work had been delivered, the panel could still show something like "1/8" from a plan written many hours earlier. Both layers now apply the same rule already described in R-plan-01 — only a checklist written after the latest user message is shown, and a new round without its own checklist shows the empty state instead of reviving the old one. The staleness check is also recomputed against the newest round boundary on every read, so a plan becomes stale as soon as another user message lands, even while history is parsed incrementally.
+
+### 中文
+
+- 任务进度面板不再把上一个任务的清单当成当前进度。主进程兜底此前只在「旧清单全部完成」时才清除它，未完成的旧清单会跨越后续多个提问一直保留：结果交付后，面板仍可能显示几十小时前写下的「1/8」。现在两层统一按 R-plan-01 的口径——只显示最后一次用户消息之后写入的清单；新一轮还没建清单时显示空状态，不再复活旧清单。过期判定也改为每次读取时按最新轮次边界重算：即使历史走增量解析，只要再来一条用户消息，旧清单就立即失效。
+
 ## [0.1.77] - 2026-12-23
 
 ### English

@@ -153,7 +153,10 @@ describe('history.plan extraction (desktop_update_plan)', () => {
     expect(index.history(key).plan).toBeUndefined();
   });
 
-  it('未完成（in_progress/pending）的计划跨轮保留——多轮长任务的清单不能丢', () => {
+  // 口径修正（2026-12-24）：本条原断言「未完成计划跨轮保留」，与 R-plan-01「新一轮还没建清单时
+  // 显示空，不复活旧任务的清单」直接冲突，也与 renderer conversationPlan 的轮次边界不一致——
+  // 实时解析在新轮次返回空，主进程 fallback 却把旧清单复活，用户看到交付后的「1/8」。统一为只显示当前轮。
+  it('未完成（in_progress/pending）的旧轮次清单跨轮同样不保留', () => {
     const root = temp(), file = path.join(root, 's.jsonl');
     const planResult = (id: string, parentId: string, plan: unknown[]) => ({
       type: 'message', id, parentId,
@@ -169,7 +172,67 @@ describe('history.plan extraction (desktop_update_plan)', () => {
     ]);
     const index = new SessionIndex([root], root);
     const key = index.scan()[0].key;
+    expect(index.history(key).plan).toBeUndefined();
+  });
+
+  // 回归（2026-12-24 用户实报）：旧轮次留下的「1/8」在结果交付后仍挂在「进程」区。
+  // R-plan-01 要求「新一轮还没建清单时显示空，不复活旧任务的清单」——未完成不是豁免理由。
+  it('未完成的旧轮次清单同样不复活（R-plan-01：不显示上一轮进度）', () => {
+    const root = temp(), file = path.join(root, 's.jsonl');
+    write(file, [
+      header,
+      { type: 'message', id: 'u0', parentId: null, message: { role: 'user', content: '第一个任务' } },
+      { type: 'message', id: 'c1', parentId: 'u0', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'call_p1', name: 'desktop_update_plan', arguments: { plan: [] } }] } },
+      { type: 'message', id: 'p1', parentId: 'c1', message: { role: 'toolResult', toolCallId: 'call_p1', toolName: 'desktop_update_plan', content: [{ type: 'text', text: JSON.stringify({ plan: [{ step: 'A', status: 'completed' }, { step: 'B', status: 'in_progress' }, { step: 'C', status: 'pending' }] }) }] } },
+      { type: 'message', id: 'a1', parentId: 'p1', message: { role: 'assistant', content: '第一个任务已交付' } },
+      // 新一轮：没有写任何清单，旧进度不得冒充当前进度
+      { type: 'message', id: 'u1', parentId: 'a1', message: { role: 'user', content: '第二个任务（没建计划）' } },
+      { type: 'message', id: 'a2', parentId: 'u1', message: { role: 'assistant', content: '第二个任务的回答' } },
+    ]);
+    const index = new SessionIndex([root], root);
+    const key = index.scan()[0].key;
+    expect(index.history(key).plan).toBeUndefined();
+  });
+
+  // 同 bug 的增量形态：memo 复用旧 plan 时，过期判定必须随最新的轮次边界重算，
+  // 否则「流式追加一条 user 消息」不会让旧清单失效（全量重扫才会）。
+  it('增量追加新 user 消息后旧清单立即过期（memo 增量路径）', () => {
+    const root = temp(), file = path.join(root, 's.jsonl');
+    write(file, [
+      header,
+      { type: 'message', id: 'u0', parentId: null, message: { role: 'user', content: '长任务' } },
+      { type: 'message', id: 'c1', parentId: 'u0', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'call_p1', name: 'desktop_update_plan', arguments: { plan: [] } }] } },
+      { type: 'message', id: 'p1', parentId: 'c1', message: { role: 'toolResult', toolCallId: 'call_p1', toolName: 'desktop_update_plan', content: [{ type: 'text', text: JSON.stringify({ plan: [{ step: 'A', status: 'in_progress' }, { step: 'B', status: 'pending' }] }) }] } },
+    ]);
+    const index = new SessionIndex([root], root);
+    const key = index.scan()[0].key;
+    // 同一轮内：清单可见（跨 tail 窗口持久是既有能力，不能修丢）
     expect(index.history(key).plan).toEqual([{ step: 'A', status: 'in_progress' }, { step: 'B', status: 'pending' }]);
+    const appended = [
+      { type: 'message', id: 'u1', parentId: 'p1', message: { role: 'user', content: '另一个任务' } },
+      { type: 'message', id: 'a2', parentId: 'u1', message: { role: 'assistant', content: 'done' } },
+    ];
+    fs.appendFileSync(file, appended.map(e => JSON.stringify(e)).join('\n') + '\n');
+    expect(index.history(key).plan).toBeUndefined();
+  });
+
+  it('新一轮重建清单后显示新清单（不误伤当前轮次）', () => {
+    const root = temp(), file = path.join(root, 's.jsonl');
+    const planResult = (id: string, parentId: string, plan: unknown[]) => ({
+      type: 'message', id, parentId,
+      message: { role: 'toolResult', toolCallId: `call_${id}`, toolName: 'desktop_update_plan', content: [{ type: 'text', text: JSON.stringify({ plan }) }] },
+    });
+    write(file, [
+      header,
+      { type: 'message', id: 'u0', parentId: null, message: { role: 'user', content: '旧任务' } },
+      planResult('p1', 'u0', [{ step: '旧步骤', status: 'in_progress' }]),
+      { type: 'message', id: 'u1', parentId: 'p1', message: { role: 'user', content: '新任务' } },
+      planResult('p2', 'u1', [{ step: '新步骤A', status: 'completed' }, { step: '新步骤B', status: 'in_progress' }]),
+      { type: 'message', id: 'a2', parentId: 'p2', message: { role: 'assistant', content: '进行中' } },
+    ]);
+    const index = new SessionIndex([root], root);
+    const key = index.scan()[0].key;
+    expect(index.history(key).plan).toEqual([{ step: '新步骤A', status: 'completed' }, { step: '新步骤B', status: 'in_progress' }]);
   });
 
   it('ignores malformed plan payloads and keeps scanning', () => {

@@ -244,10 +244,14 @@
 - 同轮内取最后一次成功结果，progress→result 收敛语义不变。
 - 无用户消息（纯工具续跑）退回整段，保持可用。
 - `saved` 集合只从当前轮收集，不跨轮误判。
+- **主进程 `history.plan` 兜底与渲染层同一口径**（2026-12-24 修正）：只下发位于最后一条用户消息之后的清单；旧轮次清单**不论是否全部 completed 都不返回**。此前主进程只清除「全 completed」的旧清单、刻意保留未完成旧清单，导致实时解析在新轮次为空时旧清单被复活——用户在一个已交付的任务上看到 23 小时前的「进程 1/8」。
+- 过期判定按「清单条目下标 vs 最新轮次边界」每次读取重算，不随单次扫描固化：增量解析追加一条 user 消息（没有新清单）时，memo 复用的旧清单同样立即失效。
 
-**状态**：满足（v0.1.24 #123）。
+**状态**：满足（v0.1.24 #123）；主进程跨轮口径 2026-12-24 修正，随下一版本发布。
 
-**回归触发**：改 `conversation-plan.ts`；pi 的 `desktop_update_plan` 工具结果形态变化。
+**回归触发**：改 `conversation-plan.ts`、主进程 `session-index.ts` 的 `lastPlan`；pi 的 `desktop_update_plan` 工具结果形态变化。
+
+**回归测试**：`tests/pi-conversation-status.test.ts`（渲染层轮次边界）、`tests/session-incremental-tail.test.ts` 的 `history.plan extraction`（主进程：跨 tail 窗口持久、全 completed/未完成旧清单均不残留、增量追加 user 立即过期、新轮次重建清单仍显示、畸形载荷不替换有效清单）。
 
 ---
 

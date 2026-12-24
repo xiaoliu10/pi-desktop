@@ -133,7 +133,7 @@ export class SessionIndex {
   // 会话）时互相污染——增量前缀校验只比长度与引用，不同会话的 entries 数组长度相近
   // 时误判「前缀成立」，直接吃别处的 plan 或 undefined（用户 2026-10-19 反馈
   // 「计划有时有有时没有」的真根因）。leaf 数有界，引用变化天然失效。
-  private planMemos = new Map<string, Map<PiEntry[], { entries: PiEntry[]; plan: import('../../shared/conversation-status').PlanItem[] | undefined; doneWithNewTurn?: boolean }>>();
+  private planMemos = new Map<string, Map<PiEntry[], { entries: PiEntry[]; plan: import('../../shared/conversation-status').PlanItem[] | undefined; planIndex?: number }>>();
   /** 会话文件 → 所属 root real path 的表：增量 check 用它免掉全量 walk。
    *  （scan() 全量时重建。） */
   private fileDirs = new Map<string, string>();
@@ -655,9 +655,12 @@ export class SessionIndex {
     return { ...full, entries: full.branch, plan };
   }
 
-  /** 会话最后一次成功的 desktop_update_plan 清单：renderer 实时解析只看渲染窗口
+  /** 会话当前轮次最后一次成功的 desktop_update_plan 清单：renderer 实时解析只看渲染窗口
    *  （tail 500），长任务把清单调用裁出窗口后「进程」区块就空了。主进程有全量
-   *  branch，扫最后一次成功结果随 history 下发。O(n) 按 entries 引用 memo。 */
+   *  branch，扫最后一次成功结果随 history 下发。O(n) 按 entries 引用 memo。
+   *  轮次口径与 renderer conversationPlan / R-plan-01 一致：只显示最后一次 user 消息
+   *  之后的清单，上一轮（无论是否全部 completed）都不复活——否则旧任务的「1/8」会在
+   *  结果交付后长期冒充当前进度（2026-12-24 用户实报）。 */
   private lastPlan(key: string, entries: PiEntry[]): import('../../shared/conversation-status').PlanItem[] | undefined {
     // 分槽：per-key 的 entries-引用 memo（key 内 per-leaf 由引用天然区分——不同 leaf
     // 的 branch 是不同的 entries 数组）。parseFile 增量换数组即失效，不按长度猜。
@@ -671,18 +674,19 @@ export class SessionIndex {
     // 重建（非前缀关系）时发生。
     let plan = memo?.plan;
     let scanFrom = 0;
-    let planDoneWithNewTurn = false;
+    let planIndex = -1;
     if (memo && entries.length > memo.entries.length && entries.length - memo.entries.length <= memo.entries.length + 64) {
       // 前缀对齐校验：旧 entries 全部仍是新数组的前缀才敢增量
       let prefixOk = true;
       for (let i = 0; i < memo.entries.length; i += 1) {
         if (entries[i] !== memo.entries[i]) { prefixOk = false; break; }
       }
-      if (prefixOk) { plan = memo.plan; scanFrom = memo.entries.length; planDoneWithNewTurn = memo.doneWithNewTurn ?? false; }
+      if (prefixOk) { plan = memo.plan; scanFrom = memo.entries.length; planIndex = memo.planIndex ?? -1; }
     }
-    if (scanFrom === 0) plan = undefined;
-    // 轮次边界：最后一次 user 消息之后才是「当前轮」。全 completed 且其后有新
-    // user 消息 = 上一轮的已完成计划 → undefined（不残留）；未完成 → 保留。
+    if (scanFrom === 0) { plan = undefined; planIndex = -1; }
+    // 轮次边界：最后一次 user 消息之后才是「当前轮」。过期判定不随单次扫描固化，
+    // 而是每次用最新 lastUserAt 重算——增量追加一条 user 消息（没有新清单）时，
+    // memo 复用的旧 plan 也必须立刻失效，不能只靠全量重扫纠正。
     let lastUserAt = -1;
     for (let j = entries.length - 1; j >= 0; j -= 1) {
       const rm = (entries[j] as any)?.message;
@@ -702,12 +706,12 @@ export class SessionIndex {
         const value = JSON.parse(text)?.plan;
         if (Array.isArray(value) && value.length <= 30 && value.every((p: any) => p && typeof p.step === 'string' && ['pending', 'in_progress', 'completed'].includes(p.status))) {
           plan = value;
-          planDoneWithNewTurn = index < lastUserAt && value.every((p: any) => p.status === 'completed');
+          planIndex = index;
         }
       } catch { /* 半截流式结果不替换上一份有效清单 */ }
     }
-    slots.set(entries, { entries, plan, doneWithNewTurn: planDoneWithNewTurn });
-    return planDoneWithNewTurn ? undefined : plan;
+    slots.set(entries, { entries, plan, planIndex });
+    return plan && planIndex > lastUserAt ? plan : undefined;
   }
 
   /** memo 化的 branchEntries：同 key 同 leaf 且 entries 未被增量解析替换时直接复用。
