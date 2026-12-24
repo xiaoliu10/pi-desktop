@@ -93,6 +93,7 @@ PI Desktop 通过 pi 的 RPC 模式驱动本地 pi。CLI 会话从磁盘发现�
 <table>
 <thead><tr><th>版本</th><th>发布内容</th></tr></thead>
 <tbody>
+<tr><td><strong>0.1.78</strong></td><td>任务进度面板不再复活上一轮的旧清单：只显示最近一次提问之后写入的计划，已交付的任务不会再留下陈旧的「1/8」；新一轮还没建清单时显示空状态。</td></tr>
 <tr><td><strong>0.1.77</strong></td><td>编排会话重启 Desktop 后仍保持配对与规划者模型；孤儿 subagent workflow 脚本不再被当作已交付的答案，定时任务也不再抢在纠正之前运行；规划者声明「问题已答完」后直接收口这一回合，不再多发一次模型请求（嵌套工具调用也无法替外层批次收口或跳过计划审批）；链接右键菜单在明暗两套主题下重新可读（1.21:1 → 亮色 16.8:1 / 暗色 16.1:1）。</td></tr>
 <tr><td><strong>0.1.76</strong></td><td>内置 pi 升级到 <strong>1.11.0</strong>（同时支持本机 1.11.x）。上游主要变化：新增 Claude Opus 5.6 / Sonnet 5.6 与 Gemini Helium 模型；修复 <code>@</code> 与文件路径开头的 <code>@</code>、Unicode 空格处理；长对话流式渲染更省 CPU 并在压缩后给出明显提示；修复模型列表与 Windows shell 查找延迟问题。</td></tr>
 <tr><td><strong>0.1.75</strong></td><td>编排会话的斜杠命令拦截现在可见且不会消失：任务运行中发送 <code>/goal-resume</code> 之类的扩展命令，会在输入框上方显示可关闭的提示条（并弹系统通知）、文字退回输入框，不再像「发送没反应」。假 idle 自愈也会做完收尾：卡死被自愈的运行会推进编排任务，而不是永远卡在「活跃」——扩展命令不再被拦 15 分钟以上直到你手动停止。</td></tr>
@@ -102,7 +103,6 @@ PI Desktop 通过 pi 的 RPC 模式驱动本地 pi。CLI 会话从磁盘发现�
 <tr><td><strong>0.1.71</strong></td><td>移除名不副实的首页「闲时任务」入口（只会预填提示词、不会排队，定时执行请用「自动化」）；docs 新增 Orca 编排/记忆与 Antigravity 额度对照的调研设计文档（仅文档）。</td></tr>
 <tr><td><strong>0.1.70</strong></td><td>内置 pi 升级到 1.10.0：长转录渲染大幅提速（5 万行一帧约 8ms），新增 GPT-6.3 Astra 与 llama.cpp 思考级别；修复模型切换后系统提示词残留旧模型名、AGENTS.md 经 symlink/大小写重复注入、缓存未命中误报模型切换等问题。</td></tr>
 <tr><td><strong>0.1.69</strong></td><td>编排会话重新可用 <code>/goal</code> 等扩展命令：会话空闲时命令自管回合流（目标起草、检查点），编排保持被动；任务尚未结束时仍会拒绝，避免插进执行者回合。修复长回答里的文件链接从中间断掉：同一条回复内相邻的文本块先合并再渲染，链接与其他行内 Markdown 完整显示，独立回复仍各自成段。</td></tr>
-<tr><td><strong>0.1.68</strong></td><td>内置 pi 升级到 1.9.1：系统提示词会随模型切换标注目标模型，修复长转录窗口缩放缓慢，MCP stdio 服务残留进程导致退出卡住的问题也已修复。pi 1.9.0 新增 Google AI Ultra 套餐登录、codemode api() 查找与模型排序标签。</td></tr>
 </tbody>
 </table>
 
