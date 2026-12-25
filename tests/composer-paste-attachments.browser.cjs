@@ -78,6 +78,8 @@ async (page) => {
     calls: window.pasteCalls.slice(),
     chips: document.querySelectorAll('.pi-context-chips > span').length,
     draft: window.store.getState().draftText,
+    selectedKey: window.store.getState().selectedKey,
+    contextItems: window.store.getState().contextItems.length,
     textarea: document.querySelector('textarea.pi-composer__input').value,
     banner: (document.querySelector('[role="alert"]') || {}).textContent || '',
   }));
@@ -148,6 +150,29 @@ async (page) => {
   st = await state();
   assert(st.calls.length === 2 && st.calls.every(c => c[0] === 'importAttachments'), '连粘两张应各导入一次，实际 ' + JSON.stringify(st.calls));
   assert(st.chips === 2, '连粘两张应出现 2 个 chip，实际 ' + st.chips);
+
+
+  // 8) 排队期间切会话：迟到的导入结果不得落到新会话（归属在粘贴时刻定格）
+  await reset();
+  await page.evaluate(() => {
+    window.__importGate = new Promise(r => { window.__releaseImports = r; });
+    const runB = { key: 'session-B', generation: 'g', cwd: '/mock/B', file: '/mock/b.jsonl', status: 'idle', models: [], commands: [], pending: 0 };
+    window.__runB = runB;
+    window.store.setState({ runs: [window.store.getState().runs[0], runB], sessions: [...window.store.getState().sessions, { ...runB, title: 'B', updatedAt: 1, source: 'desktop' }] });
+    const ta = document.querySelector('textarea.pi-composer__input');
+    const dt = new DataTransfer();
+    dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'late.png', { type: 'image/png' }));
+    ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await page.waitForTimeout(120);
+  await page.evaluate(() => { window.store.setState({ selectedKey: window.__runB.key, draftCwd: window.__runB.cwd }); });
+  await page.waitForTimeout(80);
+  await page.evaluate(() => { const release = window.__releaseImports; window.__importGate = null; window.__releaseImports = null; release(); });
+  await page.waitForTimeout(300);
+  st = await state();
+  assert(st.selectedKey === 'session-B', '切会话后应停留在 B，实际 ' + st.selectedKey);
+  assert(st.chips === 0, '会话 B 不应出现迟到图片 chip，实际 ' + st.chips);
+  assert(st.contextItems === 0, '会话 B 的 contextItems 应为 0，实际 ' + st.contextItems);
 
   assert(errors.length === 0, '页面异常：' + errors.join('\n'));
   await page.screenshot({ path: 'output/playwright/composer-paste-attachments.png' });
