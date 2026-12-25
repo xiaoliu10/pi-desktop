@@ -5,6 +5,16 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 
 
+## [Unreleased]
+
+### English
+
+- Fixed image pasting into the composer sometimes doing nothing at all. When the clipboard advertised an image or a file URL together with plain text but exposed no `File` object, the paste handler returned early on the text and never asked the main process for the image, so the image was dropped without any feedback. Image and file-URL clipboard types now take the attachment path even when text is present, pastes made while a previous attachment is still importing are queued instead of silently discarded, and a paste that ends up producing no attachment puts the original text back into the composer — with a visible reason when the clipboard advertised an image that could not be read — instead of leaving the input empty. Reported as intermittent paste failures with images copied from chat tools.
+
+### 中文
+
+- 修复输入框粘贴图片偶发完全无反应。剪贴板声明了图片或文件 URL、同时又带文本、却没有 `File` 对象时，旧逻辑一看到文本就按纯文本放行并直接返回，根本不会去主进程取图片，图片被整段吞掉且没有任何提示。现在这类剪贴板一律走附件通道（即使同时带文本）；上一次导入未完成时的后续粘贴改为排队顺序处理，不再静默丢弃；附件通道最终什么都没读到时，原文退回输入框（声明了图片却读不到时给出可见原因），不再出现「文本与图片一起消失」。用户实报为「聊天工具复制的图片时好时坏」。
+
 ## [0.1.78] - 2026-12-24
 
 ### English
