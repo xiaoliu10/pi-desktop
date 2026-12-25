@@ -897,7 +897,7 @@
 - 纯文本（无图片/文件类型声明）：不 `preventDefault`、不触发任何附件 IPC，保持浏览器默认粘贴。
 - 走了附件通道却什么都没读到：此时已 `preventDefault`，必须自己把原文退回输入框（store 与 textarea 都可见），并在声明了图片时给出可见原因；不允许「文本与图片一起凭空消失」。
 - 上一次导入未完成时再粘贴：排队顺序处理，不得静默丢弃；归属在粘贴时刻定格，排队期间切会话不得把迟到的导入结果落到新会话。
-- 回归：`tests/composer-paste-attachments.browser.cjs`（真实浏览器驱动真实 `PiReplicaApp` 的 `onPaste`，18 项断言；撤修复后 11 项失败）。
+- 回归：`tests/composer-paste-attachments.browser.cjs`（真实浏览器驱动真实 `PiReplicaApp` 的 `onPaste`，21 项断言；撤修复后 11 项失败）。
 
 **状态**：实现与真实浏览器验证通过，待发版验收。
 
