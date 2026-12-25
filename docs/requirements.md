@@ -887,6 +887,22 @@
 
 **回归触发**：改 `ChatMarkdown` 的 `a` 覆写、`browser-events.ts` 的宿主钩子/事件协议、`BrowserPanel` 的标签页生命周期（含 `WorkbenchPanel` 的 `browserStarted` keep-alive）、`link-menu.ts`；新增非 `http(s)` 协议点击分支时必须同步本条。
 
+### R-render-14　输入框图片粘贴：声明了图片就必须走附件通道，读不到也不能吞内容
+
+**需求**：剪贴板可以同时带 `text/plain` 和图片类型声明，却不给出 `File` 对象。输入框的粘贴处理必须按「剪贴板声明了什么」分流，而不是只看有没有文本——否则「图片 + 文本」会被当成纯文本直接放行，图片整段吞掉（用户 2026-12-25 实报：聊天工具复制的图片时好时坏）。
+
+**验收**：
+- 有 `File` 对象：走 `importAttachments`（行为不变）。
+- 没有 `File`、但剪贴板声明了图片类型（`image/*` MIME，或 `public.tiff`/`public.png` 等 macOS UTI）或文件 URL 类型（`text/uri-list`/`public.file-url`）：即使同时带 `text/plain` 也必须走 `clipboardAttachments` 读 OS 剪贴板，不得提前返回。
+- 纯文本（无图片/文件类型声明）：不 `preventDefault`、不触发任何附件 IPC，保持浏览器默认粘贴。
+- 走了附件通道却什么都没读到：此时已 `preventDefault`，必须自己把原文退回输入框（store 与 textarea 都可见），并在声明了图片时给出可见原因；不允许「文本与图片一起凭空消失」。
+- 上一次导入未完成时再粘贴：排队顺序处理，不得静默丢弃；归属在粘贴时刻定格，排队期间切会话不得把迟到的导入结果落到新会话。
+- 回归：`tests/composer-paste-attachments.browser.cjs`（真实浏览器驱动真实 `PiReplicaApp` 的 `onPaste`，21 项断言；撤修复后 11 项失败）。
+
+**状态**：实现与真实浏览器验证通过，待发版验收。
+
+**回归触发**：改 `PiReplicaApp` 的 `pasteAttachments`/粘贴队列、`CLIPBOARD_IMAGE_TYPE` 类型判定、主进程 `attachments.ts` 的 `clipboardAttachments` 支持的剪贴板格式时必须同步本条。
+
 ### R-ui-01　错误提示是输入框上方的小横幅，且会话恢复后自动消失
 
 **需求**：错误提示不得使用高饱和「大红横幅」且不得依赖手点关闭（用户 2026-10-28 反馈「很 low、必须要手点才消失、应该能自动恢复」）。形态：输入框上方的低对比小横幅；会话恢复（`agent_start` / `compaction_end` / `turn_start`）时同会话错误自动清除，手点关闭保留为兜底。

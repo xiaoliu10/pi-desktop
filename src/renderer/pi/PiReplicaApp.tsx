@@ -174,6 +174,14 @@ function buildLabels(lang: 'en' | 'zh') {
 // 稳定回调：避免击穿 ChatView 的 memo。
 const noop = () => undefined;
 
+// 剪贴板声明的图片类型：Chromium MIME（image/*）与 macOS UTI 两种形态。
+// 聊天工具复制的图片常常只给类型声明、不给 File 对象，这时仍必须走主进程读剪贴板。
+const CLIPBOARD_IMAGE_TYPE = /^(?:image\/|public\.(?:tiff|png|jpeg|jpg|gif|heic|heif|bmp|webp|avif)$|com\.apple\.pict$|com\.compuserve\.gif$|com\.microsoft\.bmp$|org\.webmproject\.webp$)/i;
+// 主进程 clipboardAttachments 认的文件 URL 类型（见 src/main/pi/attachments.ts）。
+const CLIPBOARD_FILE_TYPES = ['text/uri-list', 'public.file-url'];
+
+type PasteJob = { files: File[]; plainText: string; imageAdvertised: boolean; origin: ReturnType<typeof usePiStore.getState> };
+
 export default function PiReplicaApp() {
   const s = usePiStore();
   // 聊天链接 → 工作台浏览器（R-render-10）：点链接时工作台可能还没打开过，
@@ -189,15 +197,14 @@ export default function PiReplicaApp() {
   }, []);
   const [attachmentLoading, setAttachmentLoading] = useState(false);
   const attachmentBusy = useRef(false);
-  const pasteAttachments: import('react').ClipboardEventHandler<HTMLTextAreaElement> = event => {
-    const files = Array.from(event.clipboardData.files);
-    const types = Array.from(event.clipboardData.types);
-    if (!files.length && event.clipboardData.getData('text/plain') && !types.includes('text/uri-list')) return;
-    event.preventDefault();
-    if (attachmentBusy.current) return;
+  const pasteQueue = useRef<PasteJob[]>([]);
+  // 顺序消费粘贴队列：上一张还在导入时不再静默丢弃后续粘贴（用户连粘多张图时第二张起会凭空消失）。
+  const drainPasteQueue = useCallback(() => {
+    const job = pasteQueue.current.shift();
+    if (!job) { attachmentBusy.current = false; setAttachmentLoading(false); return; }
     attachmentBusy.current = true;
     setAttachmentLoading(true);
-    const origin = usePiStore.getState();
+    const { files, plainText, imageAdvertised, origin } = job;
     void (async () => {
       try {
         if (files.length > 10 || files.some(f => f.size > 10*1024*1024) || files.reduce((n,f)=>n+f.size,0) > 20*1024*1024) throw new Error('一次最多添加 10 个附件，单个不超过 10 MiB，总计不超过 20 MiB。');
@@ -206,12 +213,37 @@ export default function PiReplicaApp() {
           : await window.localPi!.clipboardAttachments();
         const current = usePiStore.getState();
         if (current.selectedKey !== origin.selectedKey || current.draftCwd !== origin.draftCwd) return;
+        if (!items.length) {
+          // 剪贴板声明了图片/文件却什么都没读到：此时已 preventDefault，必须自己把原文退回输入框，
+          // 否则文本与图片一起凭空消失（用户只看到「粘贴没反应」）。
+          if (!files.length) {
+            if (plainText) {
+              const base = readComposerLiveDraft(current.draftText);
+              current.setDraftText(base ? `${base}\n${plainText}` : plainText);
+            }
+            if (imageAdvertised) usePiStore.setState({error: '剪贴板里的图片暂时读不到，请再粘贴一次，或改用拖拽、选择文件添加。'});
+          }
+          return;
+        }
         if (current.contextItems.length + items.length > 10) throw new Error('最多添加 10 个附件，请移除部分附件。');
         if ([...current.contextItems,...items].reduce((n,item)=>n+(item.image?.data.length || 0),0) > 10*1024*1024) throw new Error('图片总大小超过 10 MiB，请减少图片。');
         current.addContext(items);
       } catch (error) { usePiStore.setState({error: String((error as Error).message || error)}); }
-      finally { attachmentBusy.current = false; setAttachmentLoading(false); }
+      finally { drainPasteQueue(); }
     })();
+  }, []);
+  const pasteAttachments: import('react').ClipboardEventHandler<HTMLTextAreaElement> = event => {
+    const files = Array.from(event.clipboardData.files);
+    const types = Array.from(event.clipboardData.types);
+    const plainText = event.clipboardData.getData('text/plain');
+    const imageAdvertised = types.some(type => CLIPBOARD_IMAGE_TYPE.test(type));
+    const wantsClipboard = !files.length && (imageAdvertised || types.some(type => CLIPBOARD_FILE_TYPES.includes(type)));
+    // 纯文本：保持浏览器默认粘贴，不触发任何附件 IPC。
+    if (!files.length && !wantsClipboard && plainText) return;
+    event.preventDefault();
+    // 归属在粘贴时刻定格：排队期间切了会话，迟到的导入结果不得落到新会话上。
+    pasteQueue.current.push({ files, plainText, imageAdvertised, origin: usePiStore.getState() });
+    if (!attachmentBusy.current) drainPasteQueue();
   };
 
   const t = labelsFor(s.lang);
