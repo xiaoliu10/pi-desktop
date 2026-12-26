@@ -1212,6 +1212,7 @@ export default function PiReplicaApp() {
                     onJumpToMessage={noop}
                     pendingJump={s.pendingJump}
                     onJumpConsumed={s.clearPendingJump}
+                    onJumpRequest={(entryId) => s.jumpToMessage(entryId)}
                     sessionMapOpen={s.sessionMapOpen}
                     outline={s.outline}
                     outlineLoading={s.outlineLoading}
