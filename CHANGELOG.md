@@ -5,6 +5,16 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 
 
+## [Unreleased]
+
+### English
+
+- Declared AppleEvents usage in the packaged app's Info.plist. Without `NSAppleEventsUsageDescription`, macOS refuses to even ask for the Automation permission, so the computer-use MCP could not bootstrap any app session inside PI Desktop and every call failed with `bootstrapTimedOut`. After updating, macOS prompts for Automation permission the first time it is needed; granting it (plus Screen Recording for screenshots) enables background computer use.
+
+### 中文
+
+- 打包产物 Info.plist 补充 `NSAppleEventsUsageDescription` 声明。缺该键时 macOS 连「自动化」授权弹窗都不会发起，computer-use MCP 在 PI Desktop 内无法引导任何应用会话（所有调用报 `bootstrapTimedOut`）。更新后首次使用时 macOS 会请求自动化授权；允许（截图另需屏幕录制）后即可使用后台电脑操作。
+
 ## [0.1.80] - 2026-12-26
 
 ### English
