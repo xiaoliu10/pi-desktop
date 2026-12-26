@@ -11,9 +11,14 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 - Declared AppleEvents usage in the packaged app's Info.plist. Without `NSAppleEventsUsageDescription`, macOS refuses to even ask for the Automation permission, so the computer-use MCP could not bootstrap any app session inside PI Desktop and every call failed with `bootstrapTimedOut`. After updating, macOS prompts for Automation permission the first time it is needed; granting it (plus Screen Recording for screenshots) enables background computer use.
 
+- Fixed session map and in-session search jumps not working at all. The map and the search hand out bare entry IDs while chat messages are keyed as `history:<entryId>`, so a click never matched any rendered message; targets outside the tail render window (or still unpaged on disk) silently did nothing; growing the render window was misread as a session switch and immediately reset, which also broke the "Earlier messages" button entirely (clicking it did nothing in 0.1.80); and the bottom-follow logic pulled the view back to the bottom after each programmatic jump. Clicks now resolve the owning turn (user turns key as `history:<entryId>`, assistant turns as `execution-…`), expand the window or page in earlier history as needed, land on the message, and abandoned lookups give up cleanly without disabling auto-follow. Reported as the session map filter finding chapters that did nothing when clicked.
+
 ### 中文
 
 - 打包产物 Info.plist 补充 `NSAppleEventsUsageDescription` 声明。缺该键时 macOS 连「自动化」授权弹窗都不会发起，computer-use MCP 在 PI Desktop 内无法引导任何应用会话（所有调用报 `bootstrapTimedOut`）。更新后首次使用时 macOS 会请求自动化授权；允许（截图另需屏幕录制）后即可使用后台电脑操作。
+
+- 修复会话地图与会话内搜索定位完全无效。两者下发的是裸 entryId，而聊天消息以 `history:<entryId>` 为键，点击永远匹配不到任何已渲染消息；目标在尾部渲染窗口之外（或还在盘上未分页）时静默无操作；扩窗会被误判成切换会话并立刻打回 60 轮——这也让「更早的消息」按钮完全失效（0.1.80 实测点按钮 60→60 毫无变化）；程序化定位后贴底跟随还会把视图拉回底部。现在点击先解析所属轮次（user 轮为 `history:<entryId>`、assistant 执行轮为 `execution-…`），按需扩窗或补拉更早历史后落到目标消息；找不到目标时干净放弃，不再悬挂、也不再关闭自动跟随。用户实报为「会话地图筛到章节，点击没反应」。
+
 
 ## [0.1.80] - 2026-12-26
 

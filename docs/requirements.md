@@ -903,6 +903,24 @@
 
 **回归触发**：改 `PiReplicaApp` 的 `pasteAttachments`/粘贴队列、`CLIPBOARD_IMAGE_TYPE` 类型判定、主进程 `attachments.ts` 的 `clipboardAttachments` 支持的剪贴板格式时必须同步本条。
 
+### R-render-15　会话地图 / 会话内搜索定位：点击必须落到目标轮次，「更早的消息」必须真扩窗
+
+**需求**：会话地图（`sessionOutline`）与全文搜索（`searchSession`）下发裸 entryId；聊天消息以 `history:<entryId>` 为键、assistant 执行轮以 `execution-history:<…>` 为 DOM id。定位必须**先解析所属 turn 再取其 DOM id**（assistant 命中的消息 id 在 DOM 里不存在）；目标在尾部渲染窗口（`TAIL_WINDOW=60`）外或还在盘上时必须自动推进（扩窗 / `onLoadEarlier` 补拉，补拉进行中等待不消费）；切会话判据必须是 `conversationKey`（keep-alive 下唯一能区分「同一会话增长」与「换了会话」的信号），不得用 `turns[0]`（扩窗/补拉都会改它）；有意定位后停止贴底跟随，放弃定位不得关闭跟随（用户 2026-12-26 实报：会话地图筛到章节点击没反应；0.1.80 实测「更早的消息」60→60 无效）。
+
+**验收**：
+- 窗口内 user 命中：点击滚到该轮（`history:<entryId>`）。
+- 窗口外已载入命中：扩窗覆盖目标后滚到位，且扩窗值恒大于当前窗口（不得同值 bail out 悬挂）。
+- 盘上未载入命中：调 `onLoadEarlier` 补拉（补拉进行中等待，≤40 页），到达后扩窗滚到位。
+- assistant 命中：落到其执行轮（`execution-history:<boundary>`），不得悬挂。
+- 不存在的目标：消费 pendingJump、不调补拉、不悬挂。
+- 放弃定位后流式增长仍贴底（自动跟随存活）。
+- 「更早的消息」点击真扩窗（60→120），按钮在还有更早历史时保持可用；切会话仍重置尾部窗口。
+- 回归：`tests/session-map-jump.browser.cjs`（真实 Chromium，S1–S8；v1 实现上 S6 悬挂超时、S8 跟随被关）。
+
+**状态**：实现与真实浏览器验证通过，待发版验收。
+
+**回归触发**：改 `ChatView` 的 pendingJump effect / `jump()` / `toMsgId` / renderLimit 重置判据（`limitEpochRef`）、`execution.ts` 的 turn id/messageIds 形态、`session-index.ts` 的 outline entryId 形态时必须同步本条。
+
 ### R-ui-01　错误提示是输入框上方的小横幅，且会话恢复后自动消失
 
 **需求**：错误提示不得使用高饱和「大红横幅」且不得依赖手点关闭（用户 2026-10-28 反馈「很 low、必须要手点才消失、应该能自动恢复」）。形态：输入框上方的低对比小横幅；会话恢复（`agent_start` / `compaction_end` / `turn_start`）时同会话错误自动清除，手点关闭保留为兜底。

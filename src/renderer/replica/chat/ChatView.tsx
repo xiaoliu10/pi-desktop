@@ -654,6 +654,10 @@ export function railEntries(turns: ChatTurn[]): RailEntry[] {
   return entries;
 }
 
+/** entryId（裸 pi entry id）→ ChatMessage.id / [data-msg] 用的消息 id。adapter 把历史消息 id 赋成
+ * `history:<entryId>`，而会话地图（sessionOutline）与全文搜索（searchSession）给的都是裸 entryId。 */
+const toMsgId = (id: string) => (id.startsWith('history:') ? id : `history:${id}`);
+
 /** Left message-navigation rail (the reference "minimap"): one mark per
  * user/assistant turn, evenly distributed, hover shows a summary, and the
  * mark of the turn currently in view stays highlighted. */
@@ -1030,24 +1034,75 @@ export const ChatView = memo(function ChatView(props: ChatViewProps) {
   useLayoutEffect(() => {
     if (followingRef.current && listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
   }, [lastTurnKey]);
-  // 会话内搜索定位（主进程索引层命中 → store.pendingJump）：等 renderLimit 窗口内出现该
-  // 消息再滚。命中可能在首屏之外，此时由调用方先补拉；补拉后 branch 变更触发本 effect 重跑。
+  // 定位到某条 user entry（会话地图点章节 / 会话内搜索命中 → store.pendingJump）。
+  // 旧实现两处缺陷：(1) 入参是裸 entryId，而 ChatMessage.id 形如 history:<entryId>，直接拿裸 id 比对
+  // messageIds/[data-msg] 永远不匹配 → 点击任何一章都没反应；(2) 目标在尾部渲染窗口之外、或更早
+  // 历史还在盘上时静默返回。现在统一换算成消息 id 后自动推进：窗口外 → 扩 renderLimit；盘上未载入
+  // → onLoadEarlier；每一步都改变 turns/renderLimit 触发本 effect 重跑，元素出现后再滚并消费。
+  const jumpLoadRef = useRef<{ id: string; n: number } | null>(null);
   useEffect(() => {
     const id = props.pendingJump;
     if (!id) return;
-    const target = turns.find(t => t.messageIds.includes(id))?.id || id;
-    const el = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-msg]') || []).find(e => e.dataset.msg === target);
-    if (!el) return; // 还没渲染（窗口未覆盖）：等下一次 branch/limit 变更
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    props.onJumpToMessage(id);
+    const msgId = toMsgId(id);
+    // 目标 DOM 是 turn 的 data-msg：user 轮 id=history:<entryId>，assistant 执行轮 id=execution-history:<…>。
+    // 必须先找所属 turn 再取其 DOM id——assistant 命中的消息 id 在 DOM 里不存在，拿消息 id 直接查 DOM
+    // 会把「已在窗口内却查无 DOM」误判成「窗口外」，renderLimit 同值不再触发重跑 → pendingJump 悬挂
+    // 且跟随被关（复核发现的回归）。
+    const turn = turns.find(t => t.id === msgId || t.messageIds.includes(msgId));
+    if (turn) {
+      const el = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-msg]') || []).find(e => e.dataset.msg === turn.id);
+      if (el) {
+        // 有意定位：停掉贴底跟随。否则扩窗/补拉改变内容尺寸时，ResizeObserver 的 follow()
+        // 会把视图拉回底部，盖掉向上的 scrollIntoView（followingRef 只在用户滚轮/按键时才变 false）。
+        followingRef.current = false;
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        props.onJumpToMessage(id);
+        props.onJumpConsumed?.();
+        return;
+      }
+      const turnIdx = turns.indexOf(turn);
+      if (turnIdx < turns.length - renderLimit) {
+        // turn 已聚合但在可见窗口外：扩窗覆盖（留 8 轮余量，目标不贴窗口顶、不触发顶部自动补载）；
+        // turnIdx < turns.length - renderLimit ⇒ need = turns.length - turnIdx + 8 恒大于当前窗口，不会同值 bail out。
+        followingRef.current = false;
+        setRenderLimit(turns.length - turnIdx + 8);
+        return;
+      }
+      // turn 已在可见窗口内却没有对应 DOM（异常渲染状态）：放弃消费，不悬挂、不关跟随
+      props.onJumpConsumed?.();
+      return;
+    }
+    const from = props.messages.findIndex(m => m.id === msgId);
+    if (from >= 0) {
+      // 已载入但未进聚合范围：按「目标之后的 user 轮数」下界一次扩够（assistant 组最多再翻倍），不够下一步再扩；
+      // renderLimit * 2 保证新值 > 旧值，不会同值 bail out 悬挂。
+      const userTail = props.messages.slice(from).filter(m => m.role === 'user' && !m.orchestrator).length;
+      followingRef.current = false;
+      setRenderLimit(Math.max(renderLimit * 2, userTail + LOAD_STEP));
+      return;
+    }
+    // 更早历史在盘上：补拉一页（与 PiReplicaApp onSelectEntry 的 40 页上限对齐）。
+    // 补拉进行中必须等（turns 变化后本 effect 重跑），不能掉到下面的消费分支——否则历史还没到就把
+    // pendingJump 清掉，定位被夭折（实测 request@463 → consumed@480 → arrived@530）。
+    const st = jumpLoadRef.current?.id === id ? jumpLoadRef.current : { id, n: 0 };
+    jumpLoadRef.current = st;
+    if (props.earlierTotal !== undefined && props.earlierTotal > turns.length) {
+      followingRef.current = false; // 补拉会改变内容尺寸
+      if (props.earlierLoading) return;
+      if (st.n < 40) { st.n += 1; props.onLoadEarlier?.(); return; }
+    }
+    // 拉不动也找不到：消费，避免悬而未决。不关跟随——放弃不是有意定位（S8 守卫）。
     props.onJumpConsumed?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.pendingJump, turns.length]);
+  }, [props.pendingJump, turns, renderLimit, props.messages, props.earlierTotal, props.earlierLoading, props.onLoadEarlier, props.onJumpToMessage, props.onJumpConsumed]);
 
   const jump = (id: string) => {
-    const target = turns.find(t => t.messageIds.includes(id))?.id || id;
+    const msgId = toMsgId(id);
+    const target = turns.find(t => t.id === msgId || t.messageIds.includes(msgId))?.id || msgId;
     const el = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-msg]') || []).find(e => e.dataset.msg === target);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (el) {
+      followingRef.current = false; // 导航轨/地图的有意定位：不再贴底跟随
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
     props.onJumpToMessage(id);
   };
   const jumpToBottom = () => {
@@ -1061,15 +1116,18 @@ export const ChatView = memo(function ChatView(props: ChatViewProps) {
   // 长会话只渲染尾部窗口：全量 2000+ 轮一次性上 DOM 是打开大会话秒级长帧的主因
   // （布局/绘制成本也随总节点数走，流式期间每次 flush 都在付）。顶部滚动到近处
   // 自动补载更早消息（并保留视口锚点），顶部常驻一条「更早消息」提示可手动点。
-  const limitEpochRef = useRef('');
+  // 切换会话时重置窗口。判据必须是 conversationKey（contracts.ts：keep-alive 下唯一能区分「同一会话
+  // 内容增长」与「换了一整个会话」的信号，与上方 following 重置同源）。旧判据是 turns[0] 变化，
+  // 但扩窗/补拉恰恰会改 turns[0]——每次都被误判成切会话并立刻打回 TAIL_WINDOW，导致「更早的消息」
+  // 与定位扩窗全部无效（实测 0.1.80：点「更早的消息」60→60）。无 key 的夹具/demo 退回旧判据。
+  const limitEpochRef = useRef<{ key: string | null | undefined; firstTurnId: string }>({ key: props.conversationKey, firstTurnId: turns[0]?.id ?? '' });
   const firstTurnId = turns[0]?.id ?? '';
   useEffect(() => {
-    // 切会话（首条 turn 变化）时重置窗口；同会话内 turns 增长不重置。
-    if (limitEpochRef.current !== firstTurnId) {
-      limitEpochRef.current = firstTurnId;
-      setRenderLimit(TAIL_WINDOW);
-    }
-  }, [firstTurnId]);
+    const prev = limitEpochRef.current;
+    const switched = props.conversationKey != null ? prev.key !== props.conversationKey : prev.firstTurnId !== firstTurnId;
+    limitEpochRef.current = { key: props.conversationKey, firstTurnId };
+    if (switched) setRenderLimit(TAIL_WINDOW);
+  }, [props.conversationKey, firstTurnId]);
   const hiddenCount = Math.max(0, turns.length - renderLimit);
   const visibleTurns = hiddenCount > 0 ? turns.slice(turns.length - renderLimit) : turns;
   const prependAnchorRef = useRef<{ height: number } | null>(null);
@@ -1117,7 +1175,7 @@ export const ChatView = memo(function ChatView(props: ChatViewProps) {
           items={props.outline ?? []}
           loading={props.outlineLoading}
           activeEntryId={activeTurnEntryId}
-          onJump={(entryId) => { props.onJumpToMessage(entryId); jump(entryId); }}
+          onJump={(entryId) => { if (props.onJumpRequest) { props.onJumpRequest(entryId); return; } jump(entryId); }}
           onClose={() => props.onCloseSessionMap?.()}
         />
       )}

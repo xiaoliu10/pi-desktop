@@ -448,6 +448,8 @@ export interface ChatViewProps {
   /** 会话内搜索定位：非空时滚到该 entry 对应的消息并清空（onJumpToMessage 也照旧触发）。 */
   pendingJump?: string | null;
   onJumpConsumed?: () => void;
+  /** 会话地图点章节：请求把某条 user entry 设为 pendingJump（走与全文搜索同一条定位链路）。缺省时直接就地滚动。 */
+  onJumpRequest?: (entryId: string) => void;
   /** 会话地图（大纲）：主进程 sessionOutline 聚合的 user 轮列表。open 时 ChatView 右侧展开。 */
   sessionMapOpen?: boolean;
   outline?: import('../../shared/pi').PiOutlineItem[];
