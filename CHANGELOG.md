@@ -5,6 +5,16 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 
 
+## [0.1.80] - 2026-12-26
+
+### English
+
+- Bundled pi is upgraded to **1.12.0** (local pi 1.12.x is also accepted). Upstream changes: a moderate ReDoS in version range parsing is fixed by updating `semver` to 7.8.6 (GHSA-rfgr-cjwv-66j6); the `bash` tool no longer reports a misleading timeout message for a shell that already exited (setup time after `spawn()` was counted, so `sleep 0.2` could report "exited with code 3 after 0 seconds"); and expired Google AI Ultra sign-in errors now say "Please sign in again". There are no breaking changes and no session or user-data format changes.
+
+### 中文
+
+- 内置 pi 升级到 **1.12.0**（同时支持本机 1.12.x）。上游主要变化：修复版本范围解析中的中危 ReDoS 漏洞（`semver` 升到 7.8.6，GHSA-rfgr-cjwv-66j6）；修复 `bash` 工具对已退出 shell 的超时文案误报（把 `spawn()` 之后的 setup 时间也算了进去，导致 `sleep 0.2` 可能报「exited with code 3 after 0 seconds」）；Google AI Ultra 登录过期错误文案改为「Please sign in again」。本次无 breaking change，会话与用户数据格式均无变化。
+
 ## [0.1.79] - 2026-12-25
 
 ### English
