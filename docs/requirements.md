@@ -1110,6 +1110,23 @@
 
 ---
 
+## 打包与系统权限域（packaging）
+
+### R-packaging-01　打包产物声明 macOS 用途键：缺 `NSAppleEventsUsageDescription` 即回归
+
+**需求**：打包产物的 Info.plist 必须声明代码运行时实际会触发的 macOS 用途键。computer-use MCP 的客户端由 pi 进程派生、责任进程是宿主 app——缺 `NSAppleEventsUsageDescription` 时 macOS 直接拒绝发起 AppleEvents 授权请求（tccd 日志：`Refusing TCCAccessRequestIndirect for service kTCCServiceAppleEvents … without NSAppleEventsUsageDescription key`），连授权弹窗都不出现，computer-use 的所有调用在应用会话引导阶段报 `bootstrapTimedOut`（用户 2026-12-26 实证；同服务在 ChatGPT.app 内可用，因其宿主声明了该键）。
+
+**验收**：
+- `package.json` 的 `build.mac.extendInfo` 含非空 `NSAppleEventsUsageDescription`。
+- 打包产物（`electron-builder --dir` 后的 `Info.plist`）实含该键；麦克风键不被挤掉。
+- 回归：`tests/pi-build-config.test.ts`「declares AppleEvents usage」（缺键时失败，报 `expected 'undefined' to be 'string'`）。
+
+**状态**：本 PR 修复，待发版验收；产物带键后用户仍需在系统设置允许「自动化」（截图另需屏幕录制），后台不抢焦点的实测需在打通后单独做（PR #254 未包含）。
+
+**回归触发**：改 `build.mac.extendInfo`、`before-pack.cjs`/`after-pack.cjs` 对 Info.plist 的改写逻辑时必须同步本条；新增其他用途键（屏幕录制、辅助功能等）时同样逐键补断言。
+
+---
+
 ## 升级回归总表
 
 升级 pi / pi-subagents / CCR / Electron 前，按下表核对相关需求：
