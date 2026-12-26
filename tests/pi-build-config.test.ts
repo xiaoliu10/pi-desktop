@@ -33,3 +33,13 @@ it('declares microphone usage in the effective macOS configuration', () => {
   expect(build.mac.extendInfo?.NSMicrophoneUsageDescription)
     .toBe('PI Desktop 需要麦克风权限以进行语音输入。');
 });
+
+it('declares AppleEvents usage in the effective macOS configuration', () => {
+  // computer-use MCP 依赖客户端向 SkyComputerUseService 发送 AppleEvent。缺少该键时
+  // macOS 直接拒绝发起授权请求（tccd: Refusing TCCAccessRequestIndirect for service
+  // kTCCServiceAppleEvents ... without NSAppleEventsUsageDescription key），服务返回
+  // errAEEventNotPermitted，list_apps / get_app_state 全部 bootstrapTimedOut。
+  const value = build.mac.extendInfo?.NSAppleEventsUsageDescription;
+  expect(typeof value).toBe('string');
+  expect(String(value).trim().length).toBeGreaterThan(0);
+});

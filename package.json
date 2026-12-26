@@ -148,7 +148,8 @@
     "mac": {
       "icon": "resources/icon.icns",
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "PI Desktop 需要麦克风权限以进行语音输入。"
+        "NSMicrophoneUsageDescription": "PI Desktop 需要麦克风权限以进行语音输入。",
+        "NSAppleEventsUsageDescription": "PI Desktop 需要自动化权限，以便在后台操作其他应用（如通过 computer-use 编辑邮件草稿）。"
       },
       "target": [
         "dmg",
