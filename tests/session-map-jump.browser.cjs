@@ -2,7 +2,9 @@
 // jump()/pendingJump 旧实现直接拿裸 id 去 messageIds / [data-msg] 比对，永远不匹配 → 点击任何一章都没反应。
 // 另：目标在尾部渲染窗口（TAIL_WINDOW=60）之外、或还在盘上未载入时，旧实现同样静默无操作。
 // 本测试用生产形态的 id（history:<entryId>）钉住四条路径：
-//   S1 窗口内已渲染的轮次；S2 已载入但在渲染窗口外；S3 盘上未载入（需 onLoadEarlier 补拉）；S4 pendingJump 裸 id（全局搜索同链路）。
+//   S1 窗口内已渲染的轮次；S2 已载入但在渲染窗口外；S3 盘上未载入（需 onLoadEarlier 补拉）；S4 pendingJump 裸 id（全局搜索同链路）；
+//   S5「更早的消息」扩窗；S6 assistant 命中落到 execution 轮（DOM id 是 execution-… 而非 history:<entryId>）；
+//   S7 不存在的目标必须消费且不调补拉；S8 放弃路径不得关掉贴底跟随（流式增长仍贴底）。
 // Vite at :5176 (bind 127.0.0.1): npx vite --port 5176 --host 127.0.0.1 --strictPort
 // playwright-cli -s sessionmap-jump open about:blank; run-code --filename <abs>/tests/session-map-jump.browser.cjs
 async (page) => {
@@ -23,6 +25,11 @@ async (page) => {
     // 生产形态：ChatMessage.id = `history:${entryId}`（adapter.ts:748），user entry 一条一轮。
     const msg = (entryId, i) => ({ id: `history:${entryId}`, role: 'user', parts: [{ kind: 'text', id: `history:${entryId}`, text: `第 ${i} 轮\n${'内容行。'.repeat(6)}` }] });
     const all = Array.from({ length: 300 }, (_, i) => msg(`e-${i}`, i));
+    // user+assistant 交替（生产真实形态）：user 轮 id=history:e-i，assistant 执行轮 id=execution-history:e-i
+    const allUA = Array.from({ length: 300 }, (_, i) => [
+      { id: `history:e-${i}`, role: 'user', parts: [{ kind: 'text', id: `history:e-${i}`, text: `第 ${i} 轮\n${'内容行。'.repeat(3)}` }] },
+      { id: `history:a-${i}`, role: 'assistant', parts: [{ kind: 'text', id: `history:a-${i}`, text: `回答 ${i}\n${'回答内容。'.repeat(3)}` }] },
+    ]).flat();
     const outline = (entryId, title) => ({ entryId, title, at: 0, toolCount: 0, hasImages: false });
     window.__scenario = null;
     window.__root ??= createRoot(document.getElementById('root'));
@@ -57,7 +64,7 @@ async (page) => {
       })));
       return el;
     };
-    window.__all = all; window.__outline = outline;
+    window.__all = all; window.__outline = outline; window.__allUA = allUA;
   });
   const visibleTop = (id) => page.evaluate((msgId) => {
     const list = document.querySelector('.pi-chat__scroll');
@@ -66,7 +73,9 @@ async (page) => {
     return { lt: list.getBoundingClientRect().top, et: el.getBoundingClientRect().top, top: list.scrollTop, rendered: true };
   }, id);
   const assertJumpedTo = async (entryId, label) => {
-    const msgId = `history:${entryId}`;
+    await assertJumpedToMsg(`history:${entryId}`, label);
+  };
+  const assertJumpedToMsg = async (msgId, label) => {
     await page.waitForFunction((m) => {
       const list = document.querySelector('.pi-chat__scroll');
       const el = list && list.querySelector(`[data-msg="${m}"]`);
@@ -131,7 +140,41 @@ async (page) => {
   assert(c1.n === 120 && c1.first === 'history:e-180', `S5: 「更早的消息」 must grow the window to 120 and keep it (n=${c1.n} first=${c1.first})`);
   assert(await page.locator('.pi-chat__earlier').count() === 1, 'S5: the earlier-messages button stays available while more is hidden');
 
+  // S6：assistant 命中 → 落到 execution 轮（DOM id=execution-history:e-20），不得悬挂
+  const consumedBeforeS6 = await page.evaluate(() => window.__store.consumed);
+  await page.evaluate(() => mount({ key: 'smj-6', messages: window.__allUA, outline: [window.__outline('a-20', '回答 20')] }));
+  await page.waitForFunction(() => document.querySelector('[data-outline="a-20"]') !== null, undefined, { timeout: 5000 });
+  await page.waitForTimeout(300);
+  assert((await visibleTop('history:a-20')) === null && (await visibleTop('execution-history:e-20')) === null, 'S6 precondition: assistant turn e-20 not rendered yet');
+  await page.click('[data-outline="a-20"]');
+  await assertJumpedToMsg('execution-history:e-20', 'S6 assistant hit lands on its execution turn');
+  const consumedS6 = await page.evaluate(() => window.__store.consumed);
+  assert(consumedS6 === consumedBeforeS6 + 1, `S6 must consume once (before=${consumedBeforeS6} after=${consumedS6})`);
+
+  // S7：不存在的目标必须消费且不调补拉（不得悬挂）
+  await page.evaluate(() => mount({ key: 'smj-78', messages: window.__allUA, outline: [window.__outline('nope-9', '不存在')] }));
+  await page.waitForFunction(() => document.querySelector('[data-outline="nope-9"]') !== null, undefined, { timeout: 5000 });
+  await page.waitForTimeout(300);
+  const consumedBeforeS7 = await page.evaluate(() => window.__store.consumed);
+  const loadsBeforeS7 = await page.evaluate(() => window.__store.loadEarlierCalls);
+  await page.click('[data-outline="nope-9"]');
+  await page.waitForFunction((b) => window.__store.consumed === b + 1, consumedBeforeS7, { timeout: 5000 });
+  const consumedS7 = await page.evaluate(() => window.__store.consumed);
+  const loadsS7 = await page.evaluate(() => window.__store.loadEarlierCalls);
+  assert(consumedS7 === consumedBeforeS7 + 1, `S7 must consume the impossible target (before=${consumedBeforeS7} after=${consumedS7})`);
+  assert(loadsS7 === loadsBeforeS7, `S7 must not call onLoadEarlier (before=${loadsBeforeS7} after=${loadsS7})`);
+
+  // S8：放弃路径不得关掉贴底跟随——流式增长（append 一条新消息）后仍应贴底
+  await page.evaluate(() => {
+    window.__scenario.messages = [...window.__allUA, { id: 'history:e-300', role: 'user', parts: [{ kind: 'text', id: 'history:e-300', text: '新到达的一条消息' }] }];
+    window.render();
+  });
+  await page.waitForFunction(() => document.querySelector('[data-msg="history:e-300"]') !== null, undefined, { timeout: 5000 });
+  await page.waitForTimeout(400);
+  const s8 = await page.evaluate(() => { const el = document.querySelector('.pi-chat__scroll'); return { gap: el.scrollHeight - el.scrollTop - el.clientHeight }; });
+  assert(s8.gap < 80, `S8: auto-follow must survive the abandoned jump (gap=${s8.gap}px)`);
+
   assert(errors.length === 0, 'no page errors: ' + errors.join(' | '));
   await page.screenshot({ path: 'output/playwright/session-map-jump.png' });
-  return 'PASS session-map-jump: clicking a chapter (and pendingJump) lands on history:<entryId> in-window, out-of-window, and on-disk';
+  return 'PASS session-map-jump: clicking a chapter (and pendingJump) lands on history:<entryId> in-window, out-of-window, and on-disk; assistant hits land on their execution turn; abandoned jumps do not kill auto-follow';
 }

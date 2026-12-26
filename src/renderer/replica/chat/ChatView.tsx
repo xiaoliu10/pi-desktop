@@ -1043,49 +1043,66 @@ export const ChatView = memo(function ChatView(props: ChatViewProps) {
   useEffect(() => {
     const id = props.pendingJump;
     if (!id) return;
-    // 有意定位：停掉贴底跟随。否则扩窗/补拉改变内容尺寸时，ResizeObserver 的 follow()
-    // 会把视图拉回底部，盖掉向上的 scrollIntoView（followingRef 只在用户滚轮/按键时才变 false）。
-    followingRef.current = false;
     const msgId = toMsgId(id);
-    const el = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-msg]') || []).find(e => e.dataset.msg === msgId);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      props.onJumpToMessage(id);
+    // 目标 DOM 是 turn 的 data-msg：user 轮 id=history:<entryId>，assistant 执行轮 id=execution-history:<…>。
+    // 必须先找所属 turn 再取其 DOM id——assistant 命中的消息 id 在 DOM 里不存在，拿消息 id 直接查 DOM
+    // 会把「已在窗口内却查无 DOM」误判成「窗口外」，renderLimit 同值不再触发重跑 → pendingJump 悬挂
+    // 且跟随被关（复核发现的回归）。
+    const turn = turns.find(t => t.id === msgId || t.messageIds.includes(msgId));
+    if (turn) {
+      const el = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-msg]') || []).find(e => e.dataset.msg === turn.id);
+      if (el) {
+        // 有意定位：停掉贴底跟随。否则扩窗/补拉改变内容尺寸时，ResizeObserver 的 follow()
+        // 会把视图拉回底部，盖掉向上的 scrollIntoView（followingRef 只在用户滚轮/按键时才变 false）。
+        followingRef.current = false;
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        props.onJumpToMessage(id);
+        props.onJumpConsumed?.();
+        return;
+      }
+      const turnIdx = turns.indexOf(turn);
+      if (turnIdx < turns.length - renderLimit) {
+        // turn 已聚合但在可见窗口外：扩窗覆盖（留 8 轮余量，目标不贴窗口顶、不触发顶部自动补载）；
+        // turnIdx < turns.length - renderLimit ⇒ need = turns.length - turnIdx + 8 恒大于当前窗口，不会同值 bail out。
+        followingRef.current = false;
+        setRenderLimit(turns.length - turnIdx + 8);
+        return;
+      }
+      // turn 已在可见窗口内却没有对应 DOM（异常渲染状态）：放弃消费，不悬挂、不关跟随
       props.onJumpConsumed?.();
-      return;
-    }
-    const idx = turns.findIndex(t => t.messageIds.includes(msgId));
-    if (idx >= 0) {
-      // 已聚合但不在 visibleTurns 窗口：扩窗到覆盖目标（留 8 轮余量，目标不贴窗口顶、不触发顶部自动补载）
-      setRenderLimit((l) => Math.max(l, turns.length - idx + 8));
       return;
     }
     const from = props.messages.findIndex(m => m.id === msgId);
     if (from >= 0) {
-      // 已载入但在聚合范围外：按「目标之后的 user 轮数」下界一次扩够（assistant 组最多再翻倍），不够下一步再扩
+      // 已载入但未进聚合范围：按「目标之后的 user 轮数」下界一次扩够（assistant 组最多再翻倍），不够下一步再扩；
+      // renderLimit * 2 保证新值 > 旧值，不会同值 bail out 悬挂。
       const userTail = props.messages.slice(from).filter(m => m.role === 'user' && !m.orchestrator).length;
-      setRenderLimit((l) => Math.max(l * 2, userTail + LOAD_STEP));
+      followingRef.current = false;
+      setRenderLimit(Math.max(renderLimit * 2, userTail + LOAD_STEP));
       return;
     }
     // 更早历史在盘上：补拉一页（与 PiReplicaApp onSelectEntry 的 40 页上限对齐）。
     // 补拉进行中必须等（turns 变化后本 effect 重跑），不能掉到下面的消费分支——否则历史还没到就把
-    // pendingJump 清掉，定位被天折（实测 request@463 → consumed@480 → arrived@530）。
+    // pendingJump 清掉，定位被夭折（实测 request@463 → consumed@480 → arrived@530）。
     const st = jumpLoadRef.current?.id === id ? jumpLoadRef.current : { id, n: 0 };
     jumpLoadRef.current = st;
     if (props.earlierTotal !== undefined && props.earlierTotal > turns.length) {
+      followingRef.current = false; // 补拉会改变内容尺寸
       if (props.earlierLoading) return;
       if (st.n < 40) { st.n += 1; props.onLoadEarlier?.(); return; }
     }
-    // 拉不动也找不到：消费，避免悬而未决
+    // 拉不动也找不到：消费，避免悬而未决。不关跟随——放弃不是有意定位（S8 守卫）。
     props.onJumpConsumed?.();
   }, [props.pendingJump, turns, renderLimit, props.messages, props.earlierTotal, props.earlierLoading, props.onLoadEarlier, props.onJumpToMessage, props.onJumpConsumed]);
 
   const jump = (id: string) => {
     const msgId = toMsgId(id);
-    const target = turns.find(t => t.messageIds.includes(msgId))?.id || msgId;
+    const target = turns.find(t => t.id === msgId || t.messageIds.includes(msgId))?.id || msgId;
     const el = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-msg]') || []).find(e => e.dataset.msg === target);
-    followingRef.current = false; // 导航轨/地图的有意定位：不再贴底跟随
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (el) {
+      followingRef.current = false; // 导航轨/地图的有意定位：不再贴底跟随
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
     props.onJumpToMessage(id);
   };
   const jumpToBottom = () => {
