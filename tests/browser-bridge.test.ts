@@ -94,4 +94,15 @@ describe('normalizeBrowserPayload', () => {
     expect(ok({ action: 'screenshot', path: '/tmp/shot.png' })).toMatchObject({ ok: true });
     expect(ok({ action: 'screenshot', path: 'relative/shot.png' }).ok).toBe(false);
   });
+
+  it('scroll.ref must look like e<number> (invalid ref rejected, not silently dropped)', () => {
+    // 旧实现会静默丢掉无效 ref 并降级成整页滚动——行为意外，必须拒绝。
+    expect(ok({ action: 'scroll', ref: 'container', deltaY: 100 }).ok).toBe(false);
+    expect(ok({ action: 'scroll', ref: 'e3', deltaY: 100 })).toMatchObject({ ok: true, action: 'scroll' });
+  });
+
+  it('screenshot save path rejects control bytes (null byte injection)', () => {
+    expect(ok({ action: 'screenshot', path: '/tmp/a\0evil.png' }).ok).toBe(false);
+    expect(ok({ action: 'screenshot', path: '/tmp/ok.png' })).toMatchObject({ ok: true });
+  });
 });

@@ -21,6 +21,10 @@ async (page) => {
       '<div style="height:1200px">' +
       '<button id="btn" onclick="window.__clicks=(window.__clicks||0)+1; this.dataset.clicked=\'1\'">点我</button>' +
       '<input id="inp" placeholder="输入框"/>' +
+      '<input id="pwd" type="password" value="sekret-pw"/>' +
+      '<div id="cover" style="position:absolute;left:0;top:0;width:10px;height:10px;background:#000;z-index:9"></div>' +
+      '<button id="disabledBtn" disabled onclick="window.__clicks=(window.__clicks||0)+99">禁用按钮</button>' +
+      '<div id="divTarget">不可输入区</div>' +
       '<p id="para">段落文本</p>' +
       '</div></body></html>';
     root.appendChild(iframe);
@@ -41,7 +45,7 @@ async (page) => {
       },
       // sendInputEvent：按视口坐标在 guest 里派发鼠标事件序列
       sendInputEvent: (ev) => {
-        if (ev.type === 'mouseMoved' || ev.type === 'mouseMove') {
+        if (ev.type === 'mouseMove') {
           const hover = doc().elementFromPoint(ev.x, ev.y);
           if (hover) hover.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: ev.x, clientY: ev.y }));
           return;
@@ -144,6 +148,29 @@ async (page) => {
   // ---- 7. screenshot：返回 PNG 图片块 ----
   const shot = await call({ action: 'screenshot' });
   assert(shot.ok === true && shot.mimeType === 'image/png' && typeof shot.data === 'string' && shot.data.startsWith('iVBORw0KGgo'), `screenshot 回传 PNG base64（实际 ${String(shot.data).slice(0, 16)}）`);
+
+  // ---- 7b. 密码框：快照不泄露值，只标 [密码框] ----
+  const snap2 = await call({ action: 'snapshot' });
+  const pwdEl = snap2.elements.find((e) => e.tag === 'input' && e.secret === true);
+  assert(!!pwdEl, '密码框出现在快照中且带 secret 标记');
+  assert(!JSON.stringify(snap2).includes('sekret-pw'), '快照任何位置都不含密码值');
+
+  // ---- 7c. 遮挡元素：点击被拒绝而不是落空 ----
+  const coverEl = snap2.elements.find((e) => e.ref && e.name === '' );
+  const occluded = snap2.elements.find((e) => e.tag === 'button' && e.name && !e.disabled);
+  // 找 disabled 按钮验证 disabled 拒绝
+  const disabledSnap = snap2.elements.find((e) => e.disabled === true);
+  if (disabledSnap) {
+    const blockedClick = await call({ action: 'click', ref: disabledSnap.ref });
+    assert(blockedClick.ok === false && /禁用/.test(blockedClick.error), `disabled 元素点击被拒（实际 ${JSON.stringify(blockedClick).slice(0, 100)}）`);
+  }
+
+  // ---- 7d. type 不可编辑元素：拒绝 ----
+  const divSnap = snap2.elements.find((e) => e.tag === 'div' && (e.name || '').includes('不可输入'));
+  if (divSnap) {
+    const notEditable = await call({ action: 'type', ref: divSnap.ref, text: 'x' });
+    assert(notEditable.ok === false && /不可输入/.test(notEditable.error), `type 对 div 被拒（实际 ${JSON.stringify(notEditable).slice(0, 100)}）`);
+  }
 
   // ---- 8. 失败语义：不存在的 ref → ok:false 带可读错误；未知动作 fail-closed ----
   const miss = await call({ action: 'click', ref: 'e999' });

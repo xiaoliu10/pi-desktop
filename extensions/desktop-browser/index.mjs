@@ -72,10 +72,10 @@ function renderSnapshot(result) {
   const elements = Array.isArray(result.elements) ? result.elements : [];
   const header = `页面「${result.title || '(无标题)'}」(${result.url}) scrollY=${result.scrollY}，可交互元素 ${elements.length} 个：`;
   const lines = elements.map((e) =>
-    `[${e.ref}] ${e.tag}${e.role ? ` role=${e.role}` : ''} ${e.name || '(无名)'} @ (${e.bounds.x},${e.bounds.y} ${e.bounds.w}×${e.bounds.h})${e.inViewport ? '' : '（视口外）'}${e.disabled ? ' [disabled]' : ''}`,
+    `[${e.ref}] ${e.tag}${e.role ? ` role=${e.role}` : ''}${e.secret ? ' [密码框，值不回传]' : ''} ${e.name || '(无名)'} @ (${e.bounds.x},${e.bounds.y} ${e.bounds.w}×${e.bounds.h})${e.inViewport ? '' : '（视口外）'}${e.disabled ? ' [disabled]' : ''}`,
   );
   let body = lines.join('\n');
-  if (body.length > 12000) body = `${body.slice(0, 12000)}\n…（元素过多已截断，可用 maxElements 收窄）`;
+  if (body.length > 4000) body = `${body.slice(0, 4000)}\n…（元素过多已截断，请用 maxElements 收窄或按视口分批浏览）`;
   return `${header}\n${body}\n\n操作说明：click/type 用上面的 [ref]；页面重渲染后 ref 会失效，请重新 snapshot。`;
 }
 
@@ -120,6 +120,7 @@ export default function desktopBrowser(pi) {
       if (!result?.ok) return { content: [{ type: 'text', text: `浏览器操作失败：${result?.error ?? '未知错误'}` }], details: result };
 
       if (result.action === 'screenshot' && typeof result.data === 'string') {
+        if (signal?.aborted) return cancelled; // 写盘前复查取消：中止后不留半截截图文件
         let savedTo;
         if (payload.path) {
           try {

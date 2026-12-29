@@ -95,17 +95,21 @@ export function normalizeBrowserPayload(raw: string): BrowserChannelRequest | Br
     }
   }
   if (action === 'scroll') {
+    if (payload.ref !== undefined) {
+      // scroll.ref 与 click/type 同规：无效 ref 直接拒绝，不静默降级成整页滚动（行为 surprises）。
+      if (typeof payload.ref !== 'string' || !REF_PATTERN.test(payload.ref)) return fail('scroll ref 必须形如 e<数字>（来自最近一次 snapshot）');
+      params.ref = payload.ref;
+    }
     if (payload.deltaY !== undefined) {
       const dy = typeof payload.deltaY === 'number' ? payload.deltaY : Number.NaN;
       if (!Number.isFinite(dy)) return fail('deltaY 必须是数字');
       params.deltaY = dy;
     }
-    if (typeof payload.ref === 'string' && REF_PATTERN.test(payload.ref)) params.ref = payload.ref;
   }
   if (action === 'screenshot') {
     if (payload.path !== undefined) {
       const savePath = typeof payload.path === 'string' ? payload.path : '';
-      if (!savePath.startsWith('/')) return fail('path 必须是绝对路径');
+      if (!savePath.startsWith('/') || savePath.includes('\0')) return fail('path 必须是绝对路径');
       params.path = savePath;
     }
   }

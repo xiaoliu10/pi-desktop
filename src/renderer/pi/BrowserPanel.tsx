@@ -275,29 +275,30 @@ export function BrowserPanel({ labels }: { labels: BrowserLabels }) {
         if (!normalized.ok) throw new Error(normalized.reason === 'protocol' ? 'URL 被拒绝：仅允许 http/https' : '无效 URL');
         const existing = newTab ? undefined : tabsRef.current.find((tab) => tab.url === normalized.url);
         if (existing) {
+          // 同 URL：只聚焦切换，不重载（页面状态不丢，也避免无谓的重复加载）。
           setActiveId(existing.id);
-          navigate(existing.id, normalized.url);
           return await waitTabReady(existing.id);
         }
-        const index = tabsRef.current.length;
+        // 精确捕获新开标签的 id：不按下标猜（等待期间关标签会使下标漂移）。
+        const before = new Set(tabsRef.current.map((t) => t.id));
         openTab(normalized.url);
         const deadline = Date.now() + 15000;
         while (Date.now() < deadline) {
-          const tab = tabsRef.current[index];
+          const tab = tabsRef.current.find((t) => !before.has(t.id));
           const webview = tab ? webviews.current.get(tab.id) : undefined;
           if (tab && !tab.loading && webview) {
             return { id: tab.id, url: tab.url ?? normalized.url, title: tab.title, active: true, loading: false, webview };
           }
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
-        const tab = tabsRef.current[index];
+        const tab = tabsRef.current.find((t) => !before.has(t.id));
         const webview = tab ? webviews.current.get(tab.id) : undefined;
         if (!tab || !webview) throw new Error('新标签页未能就绪，请重试');
         return { id: tab.id, url: tab.url ?? normalized.url, title: tab.title, active: true, loading: false, webview };
       },
     });
     return () => setBrowserAgentRegistry(null);
-  }, [navigate, openTab]);
+  }, [openTab]);
 
   // 视口选择持久化（仅本机偏好）。
   useEffect(() => {

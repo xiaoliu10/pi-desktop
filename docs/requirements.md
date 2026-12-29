@@ -1249,13 +1249,20 @@
 **验收**：
 - E2E（真实 Chromium，iframe 替身忠实模拟四原语）：list/snapshot/click/type/scroll/evaluate/screenshot 全链路绿；click 后 guest 内计数器 +1（sendInputEvent 坐标 → 真实 DOM click），type 走 insertText（clear 先清后输），evaluate 求值 guest 表达式，screenshot 回 PNG 图片块。
 - snapshot 枚举交互元素带 `e<数字>` ref 与视口 bounds；ref 失效（页面重渲染）报可读错误并提示重新 snapshot；未知动作 fail-closed。
-- 桥接校验：`file:`/`javascript:`/`data:`/`ftp:` 一律拒绝；坏 JSON/未知动作/缺 ref/text/code 报错；timeoutMs/maxElements 越界是钳制纠正不是拒绝。
+- 桥接校验：`file:`/`javascript:`/`data:`/`ftp:` 一律拒绝；坏 JSON/未知动作/缺 ref/text/code 报错；timeoutMs/maxElements 越界是钳制纠正不是拒绝；scroll.ref 形状无效直接拒绝（不静默降级成整页滚动）；screenshot path 拒绝控制字节。
+- **远控隔离**：browser-agent 事件绝不进远控 SSE（可见性 fail-open 降级时也不漏）；desktop-browser 对话不进远控 pendingDialogs；远控 /api/respond 被守卫拒绝（远端不得抢答桌面内部通道）；移动端 viewer INTERNAL_CHANNELS 同步收录。
+- **主进程只转发校验后参数**：渲染层拿到的 placeholder 与 norm.params 完全一致（越界值已钳制），校验不是「判一下就透传原文」。
+- **快照保护**：密码框（type=password）值绝不进快照（只标 `secret`，如 `[密码框，值不回传]`）；click 对 disabled/被遮挡元素拒绝；type 核验可编辑性与真实焦点（焦点失败防误输入）。
+- **输入真实性**：sendInputEvent 用 Electron 类型名 `mouseMove`（非 mouseMoved），逐段 await Promise 并传播失败（不误报成功）；scroll(ref) 生成可求值的 IIFE。
+- **open 生命周期**：冷启动只走工作台 opener 钩子（不碰聊天链接通道——该链路可能回退系统浏览器）；同 URL 只聚焦不重载；新标签按精确 id 等待（不按下标猜）；open 遵守 timeoutMs。
 - 工具调用不悬挂：60s 兜底超时回错误；用户取消（signal aborted / respond cancelled）回「已取消」。
 - 变异验证（2026-12-29 实测红数）：click 落点偏移 50px → E2E 红（guest 内 click 不再触发）；协议白名单短路 → 桥接单测红。
+- **真实 Electron 原语**：`tests/browser-webview-primitives.electron.cjs`（真实 `<webview>`）验证 mouseMove 类型 + Promise 返回、三段式 click 触发 guest 内 DOM click、insertText 落字、capturePage 可用。
+- **复核探针复跑**（2026-12-29 修订后 9/9 绿）：转发参数=norm.params、pendingDialogs 隔离、远端抢答守卫、SSE fail-open 不漏、快照无密码、冷启 open 仅 opener、evaluate 30 万字符截断（200005）、scroll(ref) 可求值、click 派发挂起不早报（300ms 后才回包且失败传播）。
 
-**状态**：满足（2026-12-29，`extensions/desktop-browser/index.mjs` + `src/main/pi/browser-bridge.ts` + `src/renderer/pi/browser-agent.ts` + `src/main/pi/backend.ts` 拦截分支 + `src/renderer/pi/BrowserPanel.tsx` 注册表）。红证据：`/tmp/desktop-browser-red.log`（扩展 19 failed / 桥接 collect 失败 / E2E import 失败三份）。
+**状态**：满足（2026-12-29 初版 + 同日复核修订：远控隔离、快照保护、参数转发、输入真实性、open 生命周期五组修订后复跑全绿）。红证据：`/tmp/desktop-browser-red.log`（扩展 19 failed / 桥接 collect 失败 / E2E import 失败三份）。
 
-**回归触发**：改 `browser-bridge.ts` 校验规则、`browser-agent.ts` 执行器（坐标换算/ref 定位/超时/序列化上限）、`backend.ts` 的 desktop-browser 拦截分支、`BrowserPanel.tsx` 注册表、`extensions/desktop-browser/index.mjs` 载荷编码。测试：`tests/desktop-browser-extension.test.ts`（19 用例）、`tests/browser-bridge.test.ts`（15 用例）、`tests/desktop-browser.browser.cjs`（真实 Chromium E2E，17 checks；跑法见文件头注释）。
+**回归触发**：改 `browser-bridge.ts` 校验规则、`browser-agent.ts` 执行器（坐标换算/ref 定位/超时/序列化上限/遮挡与焦点校验）、`backend.ts` 的 desktop-browser 拦截分支与 pendingDialogs/assertNotBrowserDialog、`remote-server.ts` 的 eventVisible/INTERNAL_CHANNELS、`src/main/index.ts` 的远控 respond 守卫接线、`BrowserPanel.tsx` 注册表与 open 生命周期、`extensions/desktop-browser/index.mjs` 载荷编码。测试：`tests/desktop-browser-extension.test.ts`、`tests/browser-bridge.test.ts`（17 用例）、`tests/browser-agent-channel.test.ts`（7 用例：SSE fail-open 隔离、pendingDialogs/respond 守卫、转发参数钳制、click await 时序、evaluate 截断、scroll(ref) IIFE、open 仅 opener）、`tests/desktop-browser.browser.cjs`（真实 Chromium E2E，20 checks 含密码/遮挡/禁用/不可输入）、`tests/browser-webview-primitives.electron.cjs`（真实 `<webview>` 原语 smoke）、`tests/remote-server.test.ts`（fixture 同步守卫）。
 
 ### R-browser-02　打包产物必须携带 desktop-browser 扩展，工具随会话可用
 

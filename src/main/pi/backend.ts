@@ -10,7 +10,7 @@ import { canonical, fileKey } from './session-index';
 import { OversizedSessionError } from './session-size';
 import type { IndexPort } from './index-port';
 import { runAutomationBridge, SCHEDULE_GUIDANCE } from './automation-bridge';
-import { BROWSER_DIALOG_TIMEOUT_MS, normalizeBrowserPayload } from './browser-bridge';
+import { BROWSER_CHANNEL, BROWSER_DIALOG_TIMEOUT_MS, normalizeBrowserPayload } from './browser-bridge';
 import { runHandoffBridge, HandoffService } from './handoff-bridge';
 import { cacheHitRateFromTotals } from './context-details';
 import { migrateOldSubagentExtension, persistSubagentEvent, runningSubagentCounts } from './official-subagent';
@@ -139,7 +139,16 @@ export class PiBackend {
   pendingDialogs(key: string): Array<{ generation: string; request: PiUiRequest }> {
     const run = this.active.get(key);
     if (!run) return [];
-    return [...run.dialogs.values()].map(d => ({ generation: run.view.generation, request: d.request }));
+    // desktop-browser 是桌面渲染层的内部执行通道（R-browser-01）：不进远控待审批列表，
+    // 否则手机端会把它当「需要确认」渲染（与 desktop-handoff/desktop-automation 同口径）。
+    return [...run.dialogs.values()].filter(d => d.request.title !== BROWSER_CHANNEL).map(d => ({ generation: run.view.generation, request: d.request }));
+  }
+
+  /** 远控 /api/respond 守卫：desktop-browser 只接受桌面主窗口渲染层的应答，远端不得抢答。 */
+  assertNotBrowserDialog(key: string, id: string): void {
+    const run = this.active.get(key);
+    const d = run?.dialogs.get(id);
+    if (d && d.request.title === BROWSER_CHANNEL) throw new Error('desktop-browser 是桌面内部通道，不接受远控应答');
   }
   runs() { return [...this.active.values()].map(x => x.view); }
   /** Locate even an invalid owned file, so a retained binding fails closed instead of being replaced. */
@@ -829,12 +838,15 @@ export class PiBackend {
         if (run.view.status === 'stopping') { run.client.send({ type: 'extension_ui_response', id: req.id, cancelled: true }); return; }
         const norm = normalizeBrowserPayload(String(req.placeholder ?? ''));
         if (!norm.ok) { run.client.send({ type: 'extension_ui_response', id: req.id, value: JSON.stringify({ ok: false, error: norm.error }) }); return; }
+        // 只转发校验后的参数：原始载荷可能带越界值（timeoutMs=99999 等），渲染层拿到的
+        // placeholder 必须与 norm.params 一致——校验不能只在主进程「判一下」就透传原文。
+        const request: PiUiRequest = { ...req, placeholder: JSON.stringify(norm.params) };
         const timer = setTimeout(() => {
           run.dialogs.delete(req.id);
           if (this.active.get(key) === run) run.client.send({ type: 'extension_ui_response', id: req.id, value: JSON.stringify({ ok: false, error: `浏览器操作超时（${Math.round(BROWSER_DIALOG_TIMEOUT_MS / 1000)}s）` }) });
         }, BROWSER_DIALOG_TIMEOUT_MS);
-        run.dialogs.set(req.id, { timer, method: 'input', request: req });
-        this.emit({ type: 'browser-agent', key, generation, request: req });
+        run.dialogs.set(req.id, { timer, method: 'input', request });
+        this.emit({ type: 'browser-agent', key, generation, request });
         return;
       }
       if (req.method === 'setStatus' && req.statusKey === 'desktop-policy' && req.statusText) run.policyReady = true;

@@ -117,6 +117,9 @@ export class RemoteServer {
 
   /** SSE 事件级可见性：判断自身出错时放行（fail-open），绝不阻断事件链路。 */
   private eventVisible(event: PiEvent): boolean {
+    // desktop-browser 是桌面渲染层的内部通道（R-browser-01），绝不进远控事件流——
+    // 必须放在 fail-open 的 try 之前：可见性源出错降级时也不能把内部通道漏出去。
+    if (event.type === 'browser-agent') return false;
     try {
       const visible = this.visibility.snapshot(); // TTL 缓存：流式事件高频，不做每条磁盘 IO
       switch (event.type) {
@@ -948,7 +951,7 @@ function renderLive() {
 // 主进程程序化应答的保留通道（backend.ts 对这两个 title 提前 return，从不发给桌面端 UI）。
 // 它们不是用户交互：placeholder 里装的是内部 JSON 协议。远控页若按普通 input 渲染，用户看到
 // 的就是「需要你的确认」+ 空白输入框（2026-10-28 反馈：每个项目进去都弹，点了没反应）。
-const INTERNAL_CHANNELS = new Set(['desktop-handoff', 'desktop-automation']);
+const INTERNAL_CHANNELS = new Set(['desktop-handoff', 'desktop-automation', 'desktop-browser']);
 function renderDialog() {
   const box = document.getElementById('dialogs');
   // 审批卡只在对话视图显示（项目视图一律隐藏，避免悬浮在列表上）；项目卡片上以
