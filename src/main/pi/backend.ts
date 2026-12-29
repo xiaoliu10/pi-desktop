@@ -10,6 +10,7 @@ import { canonical, fileKey } from './session-index';
 import { OversizedSessionError } from './session-size';
 import type { IndexPort } from './index-port';
 import { runAutomationBridge, SCHEDULE_GUIDANCE } from './automation-bridge';
+import { BROWSER_DIALOG_TIMEOUT_MS, normalizeBrowserPayload } from './browser-bridge';
 import { runHandoffBridge, HandoffService } from './handoff-bridge';
 import { cacheHitRateFromTotals } from './context-details';
 import { migrateOldSubagentExtension, persistSubagentEvent, runningSubagentCounts } from './official-subagent';
@@ -477,6 +478,9 @@ export class PiBackend {
     // Desktop 定时任务工具：会话内可创建/管理 automations.json 调度任务（缺失不阻塞会话）。
     const schedulePath = path.join(path.dirname(this.policyPath), '..', 'desktop-schedule', 'index.mjs');
     const scheduleArgs = fs.existsSync(schedulePath) ? ['-e', schedulePath] : [];
+    // 工作台浏览器 agent 工具（desktop-browser）：动作经保留通道转交渲染层浏览器执行器。
+    const browserPath = path.join(path.dirname(this.policyPath), '..', 'desktop-browser', 'index.mjs');
+    const browserArgs = fs.existsSync(browserPath) ? ['-e', browserPath] : [];
     // 跨会话交接插件（session_handoff）自 #183 起从 npm 包加载（settings packages），
     // 不再从 extensions/ 注入 -e：旧副本会与 npm 包的同名工具冲突，pi 在扩展加载阶段
     // 直接退出。desktop_handoff 工具也已并入该插件（严格超集），因此只保留这一份。
@@ -542,6 +546,7 @@ export class PiBackend {
       '-e', path.join(path.dirname(this.policyPath), 'retry-continuation.mjs'),
       ...askArgs,
       ...scheduleArgs,
+      ...browserArgs,
       ...memoryArgs,
       ...subagentArgs,
       ...nudgeArgs,
@@ -816,6 +821,20 @@ export class PiBackend {
         void runHandoffBridge(this.handoff, { cwd: run.input.cwd, sourceSessionKey: key, permission: run.input.permission }, payload)
           .then(result => { if (this.active.get(key) === run) run.client.send({ type: 'extension_ui_response', id: req.id, value: JSON.stringify(result) }); })
           .catch(() => { if (this.active.get(key) === run) run.client.send({ type: 'extension_ui_response', id: req.id, value: JSON.stringify({ ok: false, error: '交接服务异常' }) }); });
+        return;
+      }
+      if (req.method === 'input' && req.title === 'desktop-browser') {
+        // desktop_browser：先 fail-closed 校验；合法载荷不弹卡片，以 browser-agent 事件
+        // 转交渲染层浏览器执行器（输入注入 webview guest，不碰系统鼠标/键盘）。
+        if (run.view.status === 'stopping') { run.client.send({ type: 'extension_ui_response', id: req.id, cancelled: true }); return; }
+        const norm = normalizeBrowserPayload(String(req.placeholder ?? ''));
+        if (!norm.ok) { run.client.send({ type: 'extension_ui_response', id: req.id, value: JSON.stringify({ ok: false, error: norm.error }) }); return; }
+        const timer = setTimeout(() => {
+          run.dialogs.delete(req.id);
+          if (this.active.get(key) === run) run.client.send({ type: 'extension_ui_response', id: req.id, value: JSON.stringify({ ok: false, error: `浏览器操作超时（${Math.round(BROWSER_DIALOG_TIMEOUT_MS / 1000)}s）` }) });
+        }, BROWSER_DIALOG_TIMEOUT_MS);
+        run.dialogs.set(req.id, { timer, method: 'input', request: req });
+        this.emit({ type: 'browser-agent', key, generation, request: req });
         return;
       }
       if (req.method === 'setStatus' && req.statusKey === 'desktop-policy' && req.statusText) run.policyReady = true;

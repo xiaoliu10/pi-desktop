@@ -133,6 +133,10 @@
         "to": "desktop-schedule"
       },
       {
+        "from": "extensions/desktop-browser",
+        "to": "desktop-browser"
+      },
+      {
         "from": "resources/builtin-skills",
         "to": "builtin-skills"
       },

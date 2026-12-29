@@ -1159,6 +1159,7 @@
 | Electron / 改 CSP | R-render-02, R-render-01 | webSecurity 与 img-src 处理变化（blob URL 图片会静默裂图） |
 | Electron / 改 getUserMedia/权限 | R-meeting-01 | MediaRecorder、麦克风权限与 keep-alive 插槽行为 |
 | macOS（ditto/解压行为） | R-update-01 | 解压合并语义、ENOTDIR 路径随系统变化；换包安全依赖独立暂存目录与完整性校验 |
+| Electron（<webview> 原语行为） | R-browser-01 | executeJavaScript/insertText/sendInputEvent/capturePage 语义、guest 事件派发与坐标体系 |
 
 **升级前必做**：读本文 → 对照"上游依赖"列出的 issue 状态 → 若上游已发新版，先在本机隔离测相关需求 → 通过才合并到 Desktop。
 
@@ -1239,3 +1240,29 @@
 **状态**：满足（2026-12-22，`src/shared/workflow-script-guard.ts` + `src/main/pi/backend.ts` + `src/main/pi/automation-service.ts` 失败传导与结算/错误归属 + `extensions/desktop-policy/retry-continuation.mjs`）。首轮独立审查（`/tmp/pr249-review.fd1fa395.md`，APPROVE）提出的 F1（真实拒绝路径零覆盖）/F3（成员调用误判）/F5（模式恢复抛错吞掉收口）已在本条验收内闭合；第二轮只读复核的「迟到结算误判下一步成功」「历史 run 错误误归当前步骤」「丢结算用例名不副实」「协议判定过宽」四项已按本轮修订闭合（迟到结算归属实测：修前第二步被误判成功，修后必须等自己的回合结算）。
 
 **回归触发**：改 `workflow-script-guard.ts` 判定规则、`backend.ts` 的 `workflowScriptGuard` / `dispatchWorkflowScriptCorrection` / `failWorkflowScriptCorrection` / `forceSettle` / `agent_settled` / `advanceOrchestrator` 的结算转发、`automation-service.ts` 的 `stepErrors` 传导与结算/错误归属、`retry-continuation.mjs` 的 `-workflow-script` 扩展命令。测试：`tests/workflow-script-guard.test.ts`（形状判定 + 成员调用/多围栏边界 + 协议文案正反例）、`tests/retry-continuation.test.ts`（命令校验/去重）、`tests/pi-backend.test.ts`（16 条：一次性纠正、升级报错、forceSettle 恰好补发一次、真实 `extension_error`、纠正被吞哨兵超时、自动化两步时序与失败传导、迟到错误归属、迟到结算不得推进下一步、模式恢复抛错仍收口、零误拦反例）、`tests/pi-automation.test.ts`（迟到无 source 结算不得收尾武装步骤、历史错误重放不归因当前步骤）、`tests/orphan-workflow-guard.browser.cjs`（真实 Chromium：纠正期间不误报错误横幅、失败横幅留存且可关闭）。变异复验（2026-12-22 实测红数）：禁用 `workflowScriptGuard` → 15 条红；短路 `extension_error` 分支 → 2 条红；移除结算归属门 → 1 条红；协议判定放宽为 `/workflow/i` → 2 条红。
+
+
+### R-browser-01　工作台浏览器 agent 通道：一切输入注入 webview guest，绝不碰系统鼠标/键盘
+
+**需求**：agent（`desktop_browser` 工具）驱动工作台内置浏览器时，所有输入必须通过 WebviewLike 原语注入 guest（`executeJavaScript` / `insertText` / `sendInputEvent` / `capturePage`），坐标点击只落在 guest 视口内；绝不调用全局鼠标/键盘 API，也不需要屏幕录制权限——用户当前正在使用的窗口不受影响。通道复用保留 ui.input 载荷模式（title=`desktop-browser`）：backend 在 `extension_ui_request` 处 fail-closed 校验（动作枚举、URL 仅 http/https、ref 形如 `e<数字>`、evaluate ≤100k 字符、timeoutMs 钳 1–30s、screenshot path 须绝对路径），合法载荷不弹卡片，以 `browser-agent` 事件转交渲染层执行器，应答经 `extension_ui_response` 回传；渲染层未挂载浏览器面板时回「未打开」可读错误而非悬挂。
+
+**验收**：
+- E2E（真实 Chromium，iframe 替身忠实模拟四原语）：list/snapshot/click/type/scroll/evaluate/screenshot 全链路绿；click 后 guest 内计数器 +1（sendInputEvent 坐标 → 真实 DOM click），type 走 insertText（clear 先清后输），evaluate 求值 guest 表达式，screenshot 回 PNG 图片块。
+- snapshot 枚举交互元素带 `e<数字>` ref 与视口 bounds；ref 失效（页面重渲染）报可读错误并提示重新 snapshot；未知动作 fail-closed。
+- 桥接校验：`file:`/`javascript:`/`data:`/`ftp:` 一律拒绝；坏 JSON/未知动作/缺 ref/text/code 报错；timeoutMs/maxElements 越界是钳制纠正不是拒绝。
+- 工具调用不悬挂：60s 兜底超时回错误；用户取消（signal aborted / respond cancelled）回「已取消」。
+- 变异验证（2026-12-29 实测红数）：click 落点偏移 50px → E2E 红（guest 内 click 不再触发）；协议白名单短路 → 桥接单测红。
+
+**状态**：满足（2026-12-29，`extensions/desktop-browser/index.mjs` + `src/main/pi/browser-bridge.ts` + `src/renderer/pi/browser-agent.ts` + `src/main/pi/backend.ts` 拦截分支 + `src/renderer/pi/BrowserPanel.tsx` 注册表）。红证据：`/tmp/desktop-browser-red.log`（扩展 19 failed / 桥接 collect 失败 / E2E import 失败三份）。
+
+**回归触发**：改 `browser-bridge.ts` 校验规则、`browser-agent.ts` 执行器（坐标换算/ref 定位/超时/序列化上限）、`backend.ts` 的 desktop-browser 拦截分支、`BrowserPanel.tsx` 注册表、`extensions/desktop-browser/index.mjs` 载荷编码。测试：`tests/desktop-browser-extension.test.ts`（19 用例）、`tests/browser-bridge.test.ts`（15 用例）、`tests/desktop-browser.browser.cjs`（真实 Chromium E2E，17 checks；跑法见文件头注释）。
+
+### R-browser-02　打包产物必须携带 desktop-browser 扩展，工具随会话可用
+
+**需求**：desktop-browser 扩展经 backend `-e` 注入（与 desktop-schedule 等同模式），打包产物 extraResources 必须包含 `extensions/desktop-browser` → `desktop-browser`；缺失时 `desktop_browser` 工具不注册，agent 无法驱动工作台浏览器（静默降级）。
+
+**验收**：`package.json` build.extraResources 含 desktop-browser；backend 启动参数含 `...browserArgs`；扩展注册的工具名 `desktop_browser`，描述含「不碰系统鼠标」「工作台浏览器」护栏文案。
+
+**状态**：满足（2026-12-29）。测试：`tests/desktop-browser-extension.test.ts` source contract 用例。
+
+**回归触发**：改 `package.json` extraResources、`backend.ts` 扩展注入区（scheduleArgs/browserArgs 附近）、扩展目录名。测试：`tests/desktop-browser-extension.test.ts`。

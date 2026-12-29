@@ -59,6 +59,7 @@ import { WorkbenchPanel } from '../replica/workbench/WorkbenchPanel';
 import { BrowserPanel } from './BrowserPanel';
 import { MeetingPanel } from './MeetingPanel';
 import { setBrowserHost } from '../replica/workbench/browser-events';
+import { setBrowserAgentOpener } from './browser-agent';
 import { GlobalSearch, Notifications } from '../replica/overlays/Overlays';
 import type {
   SearchItem,
@@ -193,7 +194,16 @@ export default function PiReplicaApp() {
       if (st.view !== 'chat' && st.view !== 'home') return;
       usePiStore.setState({ workbenchOpen: true, workbenchTab: 'browser' });
     });
-    return () => setBrowserHost(null);
+    // desktop-browser 通道：面板未挂载时先展开工作台（browser-agent.ts 的 open/其余动作都会用到）。
+    setBrowserAgentOpener(() => {
+      const st = usePiStore.getState();
+      if (st.view !== 'chat' && st.view !== 'home') return;
+      usePiStore.setState({ workbenchOpen: true, workbenchTab: 'browser' });
+    });
+    return () => {
+      setBrowserHost(null);
+      setBrowserAgentOpener(null);
+    };
   }, []);
   const [attachmentLoading, setAttachmentLoading] = useState(false);
   const attachmentBusy = useRef(false);

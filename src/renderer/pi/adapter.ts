@@ -5,6 +5,7 @@ import { coalesceTextParts } from '../replica/chat/text-parts';
 import { closeTransientPopovers } from '../replica/popovers';
 import { workflowDetails } from '../../shared/subagent-workflow';
 import { projectSubagents, runningSubagents } from './subagents';
+import { handleBrowserAgentEvent } from './browser-agent';
 import { dismissibleSubagentIds } from './subagent-dismissal';
 import { applyAssistantStreamDelta } from './stream-delta';
 import { modelErrorPart } from './model-error';
@@ -2116,6 +2117,10 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
             }
             break;
           }
+          case 'browser-agent':
+            // desktop_browser 保留通道：渲染层浏览器执行器（BrowserPanel 注册表）直接应答，不进对话框。
+            void handleBrowserAgentEvent(event.key, event.generation, event.request);
+            break;
           case 'compaction-record':
             // 压缩后首个有效 stats：回填 after tokens（渲染层按留痕时间戳匹配 notice）。
             set({ compactionAfter: { ...get().compactionAfter, [event.key]: { at: event.at, tokensAfter: event.tokensAfter, contextWindow: event.contextWindow } } });
