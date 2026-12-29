@@ -85,7 +85,9 @@ const remote = new RemoteServer({
     }
   },
   stop: key => host.backend.stop(key),
-  respond: (key, generation, response) => host.backend.respond(key, generation, response),
+  // desktop-browser 是桌面渲染层的内部通道（R-browser-01）：远端不得抢答——本应答
+  // 只服务远控 /api/respond，桌面主窗口的应答走 preload 直连 backend.respond。
+  respond: (key, generation, response) => { host.backend.assertNotBrowserDialog(key, response.id); host.backend.respond(key, generation, response); },
   pendingDialogs: key => host.backend.pendingDialogs(key),
 });
 const imBot = new ImBot(path.join(app.getPath('userData'), 'im-bot.json'), undefined, () => {

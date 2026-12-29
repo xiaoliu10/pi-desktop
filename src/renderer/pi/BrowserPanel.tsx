@@ -20,6 +20,7 @@ import { Icon } from '../replica/Icons';
 import type { BrowserLabels } from '../replica/contracts';
 import { normalizeUrl, VIEWPORTS, viewportById } from '../replica/workbench/browser-utils';
 import { onOpenInBrowser } from '../replica/workbench/browser-events';
+import { setBrowserAgentRegistry, type BrowserAgentTab } from './browser-agent';
 import '../replica/workbench/workbench.css';
 
 interface BrowserTab {
@@ -75,6 +76,8 @@ export function BrowserPanel({ labels }: { labels: BrowserLabels }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const preset = viewportById(viewport);
   const active = tabs.find((tab) => tab.id === activeId) ?? null;
+  const activeIdRef = useRef<string | null>(null);
+  activeIdRef.current = activeId;
 
   const patch = useCallback((id: string, part: Partial<BrowserTab>) => {
     setTabs((prev) => prev.map((tab) => (tab.id === id ? { ...tab, ...part } : tab)));
@@ -163,6 +166,7 @@ export function BrowserPanel({ labels }: { labels: BrowserLabels }) {
   // （WorkbenchPanel 用 display:none 保活），所以订阅期 = 应用整个生命周期。
   useEffect(() => onOpenInBrowser((url) => openTab(url)), [openTab]);
 
+
   const closeTab = useCallback((id: string) => {
     refCbs.current.delete(id);
     setTabs((prev) => {
@@ -232,6 +236,69 @@ export function BrowserPanel({ labels }: { labels: BrowserLabels }) {
     if (tab.loading && typeof el.stop === 'function') el.stop();
     else if (typeof el.reload === 'function') el.reload();
   };
+
+  // desktop-browser agent 通道：标签页注册表挂给渲染层执行器（R-browser-01）。
+  // 面板挂载即常驻，display:none 保活下 agent 可直接驱动 webview guest。
+  const waitTabReady = async (id: string): Promise<BrowserAgentTab> => {
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const tab = tabsRef.current.find((t) => t.id === id);
+      const webview = webviews.current.get(id);
+      if (tab && !tab.loading && webview) {
+        return { id: tab.id, url: tab.url, title: tab.title, active: tab.id === activeIdRef.current, loading: false, webview };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    const tab = tabsRef.current.find((t) => t.id === id);
+    const webview = tab ? webviews.current.get(id) : undefined;
+    if (!tab || !webview) throw new Error('标签页未能就绪，请重试');
+    return { id: tab.id, url: tab.url, title: tab.title, active: tab.id === activeIdRef.current, loading: tab.loading, webview };
+  };
+  useEffect(() => {
+    setBrowserAgentRegistry({
+      list: () => tabsRef.current.map((tab) => ({ id: tab.id, url: tab.url, title: tab.title, active: tab.id === activeIdRef.current, loading: tab.loading })),
+      resolve: (target) => {
+        const pick = (tab?: BrowserTab): BrowserAgentTab | null => {
+          if (!tab) return null;
+          const webview = webviews.current.get(tab.id);
+          if (!webview) return null;
+          return { id: tab.id, url: tab.url, title: tab.title, active: tab.id === activeIdRef.current, loading: tab.loading, webview };
+        };
+        if (!target) return pick(tabsRef.current.find((tab) => tab.id === activeIdRef.current));
+        const byId = tabsRef.current.find((tab) => tab.id === target);
+        if (byId) return pick(byId);
+        const lower = target.toLowerCase();
+        return pick(tabsRef.current.find((tab) => (tab.url ?? '').toLowerCase().includes(lower)));
+      },
+      open: async (url, newTab) => {
+        const normalized = normalizeUrl(url);
+        if (!normalized.ok) throw new Error(normalized.reason === 'protocol' ? 'URL 被拒绝：仅允许 http/https' : '无效 URL');
+        const existing = newTab ? undefined : tabsRef.current.find((tab) => tab.url === normalized.url);
+        if (existing) {
+          // 同 URL：只聚焦切换，不重载（页面状态不丢，也避免无谓的重复加载）。
+          setActiveId(existing.id);
+          return await waitTabReady(existing.id);
+        }
+        // 精确捕获新开标签的 id：不按下标猜（等待期间关标签会使下标漂移）。
+        const before = new Set(tabsRef.current.map((t) => t.id));
+        openTab(normalized.url);
+        const deadline = Date.now() + 15000;
+        while (Date.now() < deadline) {
+          const tab = tabsRef.current.find((t) => !before.has(t.id));
+          const webview = tab ? webviews.current.get(tab.id) : undefined;
+          if (tab && !tab.loading && webview) {
+            return { id: tab.id, url: tab.url ?? normalized.url, title: tab.title, active: true, loading: false, webview };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const tab = tabsRef.current.find((t) => !before.has(t.id));
+        const webview = tab ? webviews.current.get(tab.id) : undefined;
+        if (!tab || !webview) throw new Error('新标签页未能就绪，请重试');
+        return { id: tab.id, url: tab.url ?? normalized.url, title: tab.title, active: true, loading: false, webview };
+      },
+    });
+    return () => setBrowserAgentRegistry(null);
+  }, [openTab]);
 
   // 视口选择持久化（仅本机偏好）。
   useEffect(() => {

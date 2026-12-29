@@ -5,6 +5,17 @@ README 只保留最近版本摘要；本文件为完整记录。
 
 
 
+## [Unreleased]
+
+### English
+
+- Added a `desktop_browser` agent tool that drives the built-in workbench browser directly: list / open / navigate / snapshot / click / type / scroll / evaluate / screenshot. All input is injected inside the workbench webview (`executeJavaScript` / `insertText` / `sendInputEvent` / `capturePage`) — no global mouse/keyboard control and no Screen Recording permission involved, so your current windows are never touched. `snapshot` enumerates interactive elements with stable `e<n>` refs and viewport bounds, `click` resolves refs to in-guest coordinates, `type` goes through `insertText` (with optional clear), and `screenshot` returns a PNG image block (optionally saved to a path). URLs are restricted to http(s); every payload is validated fail-closed in the main process and only the clamped parameters are forwarded; password fields never leak into snapshots (flagged as secret); clicks on disabled/occluded elements and typing into non-editable or unfocused targets are rejected; the internal channel never reaches the remote-control page (SSE, pending dialogs and remote respond are all guarded); and the tool call can never hang (60s fallback timeout, clean cancellation).
+
+### 中文
+
+- 新增 `desktop_browser` 工具，agent 可直接驱动工作台内置浏览器：list / open / navigate / snapshot / click / type / scroll / evaluate / screenshot。所有输入都注入工作台 webview 内部（`executeJavaScript` / `insertText` / `sendInputEvent` / `capturePage`）——不碰系统鼠标/键盘、不需要屏幕录制权限，用户当前窗口完全不受影响。`snapshot` 枚举交互元素并给出稳定的 `e<数字>` ref 与视口坐标；`click` 把 ref 换算成 guest 内坐标注入；`type` 走 `insertText`（可选先清空）；`screenshot` 返回 PNG 图片块（可另存路径）。URL 仅允许 http(s)；载荷在主进程 fail-closed 校验且只转发钳制后的参数；密码框的值绝不进快照（只标形态）；对禁用/被遮挡元素的点击与对不可编辑/未聚焦目标的输入一律拒绝；内部通道绝不进远控页（SSE、待审批列表、远端应答三层守卫）；工具调用绝不悬挂（60s 兜底超时、取消干净收口）。
+
+
 ## [0.1.81] - 2026-12-26
 
 ### English
