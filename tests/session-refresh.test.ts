@@ -284,6 +284,28 @@ describe('refreshSession：单个会话的手动强制刷新', () => {
     expect(late[0]).toBe('B'); // 且目标是当前选中 B，不是遗留结算身份 A
   });
 
+  it('强读期间 historyKey 切到新链尾（同代 fork）：等待者不得复用旧快照，必须补读最新目标', async () => {
+    const done = usePiStore.getState().refreshSession('k1');
+    await waitRead(); // 强读（目标 T=k1）在途
+    // 读取期间：同代 run 把 historyKey 切到 U（fork/延续），并有事件刷新请求排队
+    usePiStore.setState({ runs: [{ ...run('g1'), historyKey: 'U' }] } as never);
+    emit({ type: 'sessions-changed' });
+    resolveNext(B1); // 强读回包：仍是 T 的快照
+    expect(await done).toBe(true);
+    // 强读结果只覆盖 T：必须出现一条以新目标 U 为身份的补读（防抖 400ms）
+    await vi.waitFor(() => {
+      const u = pendingReads.find(r => r.key === 'U');
+      expect(u).toBeTruthy();
+    }, { timeout: 2500 });
+    const uIdx = pendingReads.findIndex(r => r.key === 'U');
+    resolveAt(uIdx, [...B1, entry('u2', 'a1', 'user', '新链尾 U 的消息：必须可见')]);
+    await vi.waitFor(() => {
+      expect((usePiStore.getState() as unknown as { history?: { branch: PiEntry[] } }).history?.branch.some(e => e.id === 'u2')).toBe(true);
+    }, { timeout: 2500 });
+    // 清理剩余在途读取，避免污染后续用例
+    while (pendingReads.length) resolveAt(0, B0);
+  });
+
   it('默认快捷键 Mod+Shift+U 绑定 refreshSession，可被 shortcutMatches 命中', () => {
     expect(DEFAULT_SHORTCUTS.refreshSession).toBe('Mod+Shift+U');
     expect(shortcutMatches({ key: 'u', metaKey: true, ctrlKey: false, shiftKey: true, altKey: false } as KeyboardEvent, DEFAULT_SHORTCUTS.refreshSession)).toBe(true);

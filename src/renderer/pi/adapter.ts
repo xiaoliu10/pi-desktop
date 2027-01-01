@@ -2231,16 +2231,25 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
       // 抛弃分支视图：强读永远读链尾；leaf 为空也是外部重定向解析分支的前提。
       set({ leaf: undefined });
       forcedRefreshCount += 1;
+      let needsFollowupRead = false;
       try {
         const ok = await doRefreshHistory(0, true);
         if (ok) {
           const settled = lastSettledHistoryKey ?? get().selectedKey ?? key;
           set({ historyEpoch: { ...get().historyEpoch, [settled]: (get().historyEpoch[settled] ?? 0) + 1 } });
-          // 强读拿到的是此刻全量最新历史：强读期间被延后的普通刷新请求直接复用结果，
-          // 不再发起重复读取（普通读取会 loadSeq++ 与强读竞争，F-1）。
-          const waiters = historyWaiters;
-          historyWaiters = [];
-          waiters.forEach(done => done(true));
+          // 强读结果只覆盖结算身份：若读取期间 historyKey 已切到新链尾（同代 fork/延续，
+          // Copilot F-10 三轮），强读快照是旧目标的——等待者不能复用为成功（会让新链尾消息
+          // 继续不可见且无人补读），改为在退出调度保护后补一条普通刷新读最新目标。
+          const currentAlias = get().runs.find(r => r.key === settled)?.historyKey ?? resolvedHistoryKeys.get(settled) ?? settled;
+          if (currentAlias !== settled) {
+            needsFollowupRead = true;
+          } else {
+            // 强读拿到的是此刻全量最新历史：强读期间被延后的普通刷新请求直接复用结果，
+            // 不再发起重复读取（普通读取会 loadSeq++ 与强读竞争，F-1）。
+            const waiters = historyWaiters;
+            historyWaiters = [];
+            waiters.forEach(done => done(true));
+          }
         } else {
           // 失败重试目标 = 当前选中会话：lastSettledHistoryKey 可能还属于上一次成功的别的会话，
           // 用它会把重试派给错误目标、且因选中不符被守卫丢弃（Copilot F-9 二轮）。
@@ -2249,6 +2258,7 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
         return ok;
       } finally {
         forcedRefreshCount -= 1;
+        if (needsFollowupRead) scheduleHistoryRefresh();
       }
     },
     toggleSidebar: () => set({ sidebarCollapsed: !get().sidebarCollapsed }),
