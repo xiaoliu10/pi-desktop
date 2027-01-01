@@ -1302,6 +1302,11 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
   let historyDebounce: ReturnType<typeof setTimeout> | null = null;
   let historyInFlight = false;
   let historyWaiters: Array<(ok: boolean) => void> = [];
+  // 手动强读（refreshSession）在途标记：期间普通刷新调度一律延后（等待者排队），
+  // 否则事件触发的 refreshHistory 会在强读中途 loadSeq++ 把强读结果静默丢弃（Copilot F-1）。
+  let forcedRefreshActive = false;
+  // 最近一次成功结算的读取身份（强读可能经 resolveSession 重定向到别名，F-4）。
+  let lastSettledHistoryKey: string | null = null;
 const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: string): T => {
   if (!obj || !(key in obj)) return (obj ?? {}) as T;
   const next = { ...obj };
@@ -1372,6 +1377,19 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
         if (!adoptHistoryTarget(key, alias.key)) return false;
         key = alias.key;
       }
+      if (force) {
+        // 手动强读：清理发生在身份解析之后——重定向 A→B 时清理的是实际读取身份 B
+        // 而非传入的 A（Copilot F-4）；未发布的流式缓存一并丢弃，防止 150ms 后的
+        // flushStreamEvents 把刚清掉的流式残影/工具进度写回 store（Copilot F-3）。
+        set({
+          live: dropKey(get().live, key),
+          toolProgress: dropKey(get().toolProgress, key),
+          pendingSteer: dropKey(get().pendingSteer, key),
+          compactionAfter: dropKey(get().compactionAfter, key),
+        });
+        pendingLive.delete(key);
+        pendingTools.delete(key);
+      }
       const run = get().runs.find(r => r.key === key);
       const generation = run?.generation;
       let historyKey = run?.historyKey ?? key;
@@ -1415,6 +1433,7 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
       const stale = runNow ? runNow.generation !== generation || (runNow.historyKey ?? key) !== historyKey : generation !== undefined;
       if (seq !== loadSeq || get().selectedKey !== key || (!force && stale)) return false;
       settlePendingPrompt(value, key);
+      lastSettledHistoryKey = key;
       if (historyReloadTimer) { clearTimeout(historyReloadTimer); historyReloadTimer = null; }
       return true;
     } catch (error) {
@@ -1445,12 +1464,13 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
     const historyKey = historyKeyOf(key);
     const oldest = branch[0]?.id;
     if (!oldest || !s0.history?.truncated) return; // 未被截断：没有更早的页
+    const seq0 = loadSeq;
     set({ earlierLoading: true });
     try {
       startPhase('history-earlier-ipc');
       let value: PiHistory;
       try { value = await api.history(historyKey, s0.leaf, { before: oldest, count: HISTORY_PAGE }); } finally { endPhase('history-earlier-ipc'); }
-      if (get().selectedKey !== key || get().leaf !== s0.leaf || historyKeyOf(key) !== historyKey) return;
+      if (loadSeq !== seq0 || get().selectedKey !== key || get().leaf !== s0.leaf || historyKeyOf(key) !== historyKey) return;
       // 只接受「真的更长了」的结果：竞态（补拉期间又刷了一次）可能拿到同一页。
       if (value.branch.length <= branch.length) return;
       set({ history: value });
@@ -1462,7 +1482,7 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
     if (historyReloadTimer) clearTimeout(historyReloadTimer);
     historyReloadTimer = setTimeout(() => {
       historyReloadTimer = null;
-      if (get().selectedKey !== key || historyInFlight || historyDebounce) return;
+      if (get().selectedKey !== key || historyInFlight || historyDebounce || forcedRefreshActive) return;
       historyInFlight = true;
       void doRefreshHistory(attempt).finally(() => {
         historyInFlight = false;
@@ -1502,7 +1522,7 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
     }
   };
   const scheduleHistoryRefresh = () => {
-    if (historyDebounce || historyInFlight || !historyWaiters.length) return;
+    if (historyDebounce || historyInFlight || forcedRefreshActive || !historyWaiters.length) return;
     historyDebounce = setTimeout(() => {
       historyDebounce = null;
       historyInFlight = true;
@@ -2193,23 +2213,32 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
       const state = get();
       if (state.selectedKey !== key) {
         // 侧栏入口可传任意会话 key：先切换（其自身普通刷新会被下方 loadSeq++ 作废），再强制刷新。
+        // 不做 selectedKey 严格相等检查：外部快照可能经 resolveSession 重定向到链尾别名（Copilot F-4）。
         try { await Promise.resolve(state.selectSession(key)); } catch { /* 切换失败按当前选中继续 */ }
-        if (get().selectedKey !== key) return false;
       }
       ++loadSeq; // 作废一切在途历史读取（普通刷新的代际守卫在这里失效，force 读必须重新发起）
       if (historyReloadTimer) { clearTimeout(historyReloadTimer); historyReloadTimer = null; }
-      // 清掉该会话卡死的瞬态覆盖（流式残影/工具进度/排队 steer/压缩标记）；
-      // 保留未确认排队 sends 与旧 history——读失败不闪空，且由 force 失败路径给出可见错误。
-      set({
-        leaf: undefined,
-        live: dropKey(get().live, key),
-        toolProgress: dropKey(get().toolProgress, key),
-        pendingSteer: dropKey(get().pendingSteer, key),
-        compactionAfter: dropKey(get().compactionAfter, key),
-      });
-      const ok = await doRefreshHistory(0, true);
-      if (ok) set({ historyEpoch: { ...get().historyEpoch, [key]: (get().historyEpoch[key] ?? 0) + 1 } });
-      return ok;
+      // 抛弃分支视图：强读永远读链尾；leaf 为空也是外部重定向解析分支的前提。
+      set({ leaf: undefined });
+      forcedRefreshActive = true;
+      try {
+        const ok = await doRefreshHistory(0, true);
+        const settled = lastSettledHistoryKey ?? get().selectedKey ?? key;
+        if (ok) {
+          set({ historyEpoch: { ...get().historyEpoch, [settled]: (get().historyEpoch[settled] ?? 0) + 1 } });
+          // 强读拿到的是此刻全量最新历史：强读期间被延后的普通刷新请求直接复用结果，
+          // 不再发起重复读取（普通读取会 loadSeq++ 与强读竞争，F-1）。
+          const waiters = historyWaiters;
+          historyWaiters = [];
+          waiters.forEach(done => done(true));
+        } else {
+          // 失败已由 force 路径给出可见错误；补一次普通重试兜底（retry timer 在强读结束后才触发）。
+          scheduleHistoryReload(settled, 1);
+        }
+        return ok;
+      } finally {
+        forcedRefreshActive = false;
+      }
     },
     toggleSidebar: () => set({ sidebarCollapsed: !get().sidebarCollapsed }),
     toggleProject: (cwd) =>

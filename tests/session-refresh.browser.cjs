@@ -114,6 +114,20 @@ async (page) => {
   assert(after2.calls >= 3, `快捷键刷新应发起新读取，实际仅 ${after2.calls} 次`);
   ok('快捷键 Mod+Shift+U 刷新 → 第二批新消息上屏 + epoch 2');
 
+  // —— 断言 6：贴近视口底部的会话，菜单（含「刷新会话」）必须完整落在视口内 ——
+  // 回归：菜单定位只预留底部 100px，7 项菜单（~260px）在窗口底部的会话上会把新增项挤出视口。
+  await page.setViewportSize({ width: 1280, height: 400 });
+  const row2 = await page.evaluate(() => { const el = [...document.querySelectorAll('.pi-sidebar__session')].find(li => li.textContent?.includes('litellm 会话')); const r = el?.querySelector('.pi-sidebar__row')?.getBoundingClientRect(); if (!r) throw new Error('row not found'); return { x: r.x + r.width / 2, y: r.y + r.height / 2, bottom: r.bottom }; });
+  assert(row2.bottom < 395, `小视口下行应可见（row.bottom=${row2.bottom}）`);
+  await page.mouse.click(row2.x, row2.y, { button: 'right' });
+  await page.waitForSelector('.pi-sidebar__sessionmenu', { timeout: 5000 });
+  const geo = await page.evaluate(() => { const m = document.querySelector('.pi-sidebar__sessionmenu')?.getBoundingClientRect(); const item = [...document.querySelectorAll('.pi-sidebar__sessionmenu [role="menuitem"]')].find(b => (b.textContent ?? '').includes('刷新会话'))?.getBoundingClientRect(); return { menuBottom: m?.bottom ?? -1, menuHeight: m?.height ?? 0, itemTop: item?.top ?? -1, itemBottom: item?.bottom ?? -1, vh: window.innerHeight }; });
+  assert(geo.menuHeight >= 150, `菜单应完整渲染（height=${geo.menuHeight}）`);
+  assert(geo.menuBottom <= geo.vh + 1, `菜单底边 ${geo.menuBottom} 不得超出视口 ${geo.vh}`);
+  assert(geo.itemTop >= 0 && geo.itemTop < geo.vh && geo.itemBottom <= geo.vh + 1, `「刷新会话」须落在视口内（top=${geo.itemTop}, bottom=${geo.itemBottom}, vh=${geo.vh}）`);
+  ok('贴近视口底部时菜单完整可见（含「刷新会话」）');
+  await page.keyboard.press('Escape');
+
   // —— 断言 5：无页面错误 ——
   const realErrors = errors.filter(e => !e.includes('react-devtools'));
   assert(realErrors.length === 0, `页面错误 ${JSON.stringify(realErrors.slice(0, 3))}`);

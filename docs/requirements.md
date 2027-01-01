@@ -812,9 +812,11 @@
 - 成功后递增每会话 `historyEpoch`，ChatView 以 `conversationKey` 重置尾部渲染窗口并恢复贴底跟随，
   新落盘消息立即上屏。
 - 回归：`tests/session-refresh.test.ts`（store：force 穿越换代、瞬态清理、失败可见错误、普通刷新
-  语义不变的对照用例、快捷键注册）、`tests/session-refresh.browser.cjs`（真实 Chromium + 真实
-  PiReplicaApp：右键菜单入口、刷新后新消息上屏、贴底、瞬态清理、epoch 自增、快捷键二次刷新）。
-  变异验证：去掉 force 分支（对换代读仍丢弃）单测必红；删除侧栏菜单项浏览器测试必红。
+  语义不变的对照用例、快捷键注册；审查加固：强读在途时事件刷新延后不竞争序号、补拉旧快照
+  不覆盖强读结果、未发布流式缓存不写回、重定向后 epoch/清理落在实际身份）、`tests/session-refresh.browser.cjs`
+  （真实 Chromium + 真实 PiReplicaApp：右键菜单入口、刷新后新消息上屏、贴底、瞬态清理、epoch 自增、
+  快捷键二次刷新、贴近视口底部时菜单完整可见）。变异验证：去掉 force 分支（对换代读仍丢弃）单测
+  必红；删除侧栏菜单项浏览器测试必红； Copilot 首轮行评 5 条全部以红→绿加固。
 
 **状态**：已修复，单测 + 真实 Chromium 红→绿 + 双变异验证，待发版验收。
 
