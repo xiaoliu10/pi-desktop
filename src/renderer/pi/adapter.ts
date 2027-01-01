@@ -1302,9 +1302,10 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
   let historyDebounce: ReturnType<typeof setTimeout> | null = null;
   let historyInFlight = false;
   let historyWaiters: Array<(ok: boolean) => void> = [];
-  // 手动强读（refreshSession）在途标记：期间普通刷新调度一律延后（等待者排队），
+  // 手动强读（refreshSession）在途计数：期间普通刷新调度一律延后（等待者排队），
   // 否则事件触发的 refreshHistory 会在强读中途 loadSeq++ 把强读结果静默丢弃（Copilot F-1）。
-  let forcedRefreshActive = false;
+  // 用计数而非布尔：重叠的两次强读，旧请求结束时不得解除新请求的保护（Copilot F-7 二轮）。
+  let forcedRefreshCount = 0;
   // 最近一次成功结算的读取身份（强读可能经 resolveSession 重定向到别名，F-4）。
   let lastSettledHistoryKey: string | null = null;
 const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: string): T => {
@@ -1434,6 +1435,11 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
       if (seq !== loadSeq || get().selectedKey !== key || (!force && stale)) return false;
       settlePendingPrompt(value, key);
       lastSettledHistoryKey = key;
+      const afterSettle = get();
+      if (afterSettle.error && afterSettle.errorKey === key && afterSettle.error.startsWith('刷新会话失败')) {
+        // 只清本次强读留下的横幅；其他来源的错误不动（Copilot F-8 二轮）。
+        set({ error: undefined, errorKey: undefined });
+      }
       if (historyReloadTimer) { clearTimeout(historyReloadTimer); historyReloadTimer = null; }
       return true;
     } catch (error) {
@@ -1482,7 +1488,7 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
     if (historyReloadTimer) clearTimeout(historyReloadTimer);
     historyReloadTimer = setTimeout(() => {
       historyReloadTimer = null;
-      if (get().selectedKey !== key || historyInFlight || historyDebounce || forcedRefreshActive) return;
+      if (get().selectedKey !== key || historyInFlight || historyDebounce || forcedRefreshCount > 0) return;
       historyInFlight = true;
       void doRefreshHistory(attempt).finally(() => {
         historyInFlight = false;
@@ -1522,9 +1528,11 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
     }
   };
   const scheduleHistoryRefresh = () => {
-    if (historyDebounce || historyInFlight || forcedRefreshActive || !historyWaiters.length) return;
+    if (historyDebounce || historyInFlight || forcedRefreshCount > 0 || !historyWaiters.length) return;
     historyDebounce = setTimeout(() => {
       historyDebounce = null;
+      // 强读开始前就已排队的防抖回调在此让位：继续延后（等待者保留），不发起普通读取（Copilot F-6 二轮）。
+      if (forcedRefreshCount > 0) { scheduleHistoryRefresh(); return; }
       historyInFlight = true;
       const waiters = historyWaiters;
       historyWaiters = [];
@@ -2218,13 +2226,15 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
       }
       ++loadSeq; // 作废一切在途历史读取（普通刷新的代际守卫在这里失效，force 读必须重新发起）
       if (historyReloadTimer) { clearTimeout(historyReloadTimer); historyReloadTimer = null; }
+      // 遗留防抖同样让位（Copilot F-6 二轮）：等待者保留在 historyWaiters，由强读结果结算。
+      if (historyDebounce) { clearTimeout(historyDebounce); historyDebounce = null; }
       // 抛弃分支视图：强读永远读链尾；leaf 为空也是外部重定向解析分支的前提。
       set({ leaf: undefined });
-      forcedRefreshActive = true;
+      forcedRefreshCount += 1;
       try {
         const ok = await doRefreshHistory(0, true);
-        const settled = lastSettledHistoryKey ?? get().selectedKey ?? key;
         if (ok) {
+          const settled = lastSettledHistoryKey ?? get().selectedKey ?? key;
           set({ historyEpoch: { ...get().historyEpoch, [settled]: (get().historyEpoch[settled] ?? 0) + 1 } });
           // 强读拿到的是此刻全量最新历史：强读期间被延后的普通刷新请求直接复用结果，
           // 不再发起重复读取（普通读取会 loadSeq++ 与强读竞争，F-1）。
@@ -2232,12 +2242,13 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
           historyWaiters = [];
           waiters.forEach(done => done(true));
         } else {
-          // 失败已由 force 路径给出可见错误；补一次普通重试兜底（retry timer 在强读结束后才触发）。
-          scheduleHistoryReload(settled, 1);
+          // 失败重试目标 = 当前选中会话：lastSettledHistoryKey 可能还属于上一次成功的别的会话，
+          // 用它会把重试派给错误目标、且因选中不符被守卫丢弃（Copilot F-9 二轮）。
+          scheduleHistoryReload(get().selectedKey ?? key, 1);
         }
         return ok;
       } finally {
-        forcedRefreshActive = false;
+        forcedRefreshCount -= 1;
       }
     },
     toggleSidebar: () => set({ sidebarCollapsed: !get().sidebarCollapsed }),

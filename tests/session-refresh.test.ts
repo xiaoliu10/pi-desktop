@@ -135,11 +135,11 @@ describe('refreshSession：单个会话的手动强制刷新', () => {
   it('非当前会话：先切换再强制刷新（侧栏入口可直接传任意会话 key）', async () => {
     usePiStore.setState({ selectedKey: 'other' } as never);
     const done = usePiStore.getState().refreshSession('k1');
-    await waitRead(); // 第一条在途读：强制读（无防抖）或切换触发的普通读，顺序不敏感
-    resolveNext(B1); // 喂最新页：无论哪条被采的，终态都是 B1（普通读若后到会被 seq 作废）
     await waitRead();
     resolveNext(B1);
     expect(await done).toBe(true);
+    await new Promise(r => setTimeout(r, 500)); // 切换触发的普通刷新被强读延后并复用结果：不再有第二条读取
+    expect(pendingReads.length).toBe(0);
     const s = usePiStore.getState() as unknown as { selectedKey?: string; history?: { branch: PiEntry[] }; historyEpoch: Record<string, number> };
     expect(s.selectedKey).toBe('k1');
     expect(s.history?.branch.map(e => e.id)).toEqual(['u0', 'a0', 'u1', 'a1']);
@@ -211,6 +211,77 @@ describe('refreshSession：单个会话的手动强制刷新', () => {
     expect(s.history?.branch.map(e => e.id)).toEqual(['u0', 'a0', 'u1', 'a1']);
     expect(s.historyEpoch['B']).toBe(1); // epoch 记在实际会话 B，不是传入的 A
     expect(s.live['B']).toBeUndefined(); // B 的瞬态覆盖被清理
+  });
+
+  it('强读开始前已排好的防抖回调必须让位：不发起普通读取、强读结果不被丢弃', async () => {
+    emit({ type: 'sessions-changed' }); // 先排入 400ms 防抖
+    const done = usePiStore.getState().refreshSession('k1');
+    await waitRead(); // 强读在途
+    await new Promise(r => setTimeout(r, 550)); // 跨过防抖定时器触发点
+    expect(pendingReads.length).toBe(1); // 遗留防抖没有发起第二条读取
+    usePiStore.setState({ runs: [run('g2')] } as never);
+    resolveNext(B1);
+    expect(await done).toBe(true);
+    expect((usePiStore.getState() as unknown as { historyEpoch: Record<string, number> }).historyEpoch['k1']).toBe(1);
+  });
+
+  it('两次重叠强读：旧请求结束不得解除新请求的调度保护，事件刷新不得作废最新强读', async () => {
+    const first = usePiStore.getState().refreshSession('k1');
+    await waitRead();
+    const second = usePiStore.getState().refreshSession('k1'); // 作废第一次的在途读取
+    await waitRead();
+    resolveAt(0, B0); // 第一次的强读回包（已被作废，结果丢弃）——模拟真实 IPC 先于强读完成
+    expect(await first).toBe(false);
+    emit({ type: 'sessions-changed' }); // 事件刷新请求（此时第二次强读仍在途）
+    await new Promise(r => setTimeout(r, 550)); // 跨过防抖：第二次强读未结束时不得有第三条读取
+    expect(pendingReads.length).toBe(1);
+    usePiStore.setState({ runs: [run('g2')] } as never);
+    resolveAt(0, B1); // 回最新强读
+    expect(await second).toBe(true);
+    await new Promise(r => setTimeout(r, 120));
+    expect(pendingReads.length).toBe(0); // 事件刷新复用最新强读结果，没有重读
+    const s = usePiStore.getState() as unknown as { history?: { branch: PiEntry[] }; historyEpoch: Record<string, number> };
+    expect(s.history?.branch.map(e => e.id)).toEqual(['u0', 'a0', 'u1', 'a1']);
+    expect(s.historyEpoch['k1']).toBe(1);
+  });
+
+  it('强读失败后的再次强读成功：上一次的「刷新会话失败」横幅必须清除（空闲会话没有事件替它退场）', async () => {
+    failNext = true;
+    expect(await usePiStore.getState().refreshSession('k1')).toBe(false);
+    expect((usePiStore.getState() as unknown as { error?: string }).error).toContain('刷新会话失败');
+    const done = usePiStore.getState().refreshSession('k1');
+    await waitRead();
+    resolveNext(B1);
+    expect(await done).toBe(true);
+    const s = usePiStore.getState() as unknown as { error?: string; errorKey?: string };
+    expect(s.error).toBeUndefined();
+    expect(s.errorKey).toBeUndefined();
+  });
+
+  it('强读失败的重试目标 = 当前选中会话，不受上一次成功结算身份（A）污染', async () => {
+    usePiStore.setState({ sessions: [{ key: 'A', id: 'A', cwd: '/tmp/probe', path: '/tmp/probe/a.jsonl', name: 'A', size: 1, updatedAt: Date.now(), owned: true, warnings: [] }] } as never);
+    const okA = usePiStore.getState().refreshSession('A'); // 先让 A 成功结算，制造遗留的 lastSettledHistoryKey='A'
+    await waitRead();
+    resolveNext(B1);
+    expect(await okA).toBe(true);
+    usePiStore.setState({ selectedKey: 'B' } as never); // 切到 B（无 run、无 sessions 条目：纯读取路径）
+    failNext = true;
+    expect(await usePiStore.getState().refreshSession('B')).toBe(false);
+    // 早期窗口（0–0.9s）：排干旧用例遗留防抖定时器可能发出的读取（它们不是本次失败的重试）
+    const drain = async (ms: number): Promise<string[]> => {
+      const seen: string[] = [];
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        while (pendingReads.length) { seen.push(pendingReads[0].key); resolveAt(0, B0); }
+        await new Promise(r => setTimeout(r, 50));
+      }
+      return seen;
+    };
+    await drain(900);
+    // 合法重试走 scheduleHistoryReload attempt=1 → 1s 退避，应落在晚期窗口
+    const late = await drain(700);
+    expect(late.length).toBeGreaterThan(0); // 失败重试必须发起
+    expect(late[0]).toBe('B'); // 且目标是当前选中 B，不是遗留结算身份 A
   });
 
   it('默认快捷键 Mod+Shift+U 绑定 refreshSession，可被 shortcutMatches 命中', () => {
