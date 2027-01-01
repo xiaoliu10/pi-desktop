@@ -796,6 +796,33 @@
 **回归触发**：改 `adapter.ts` 的 `stop()`、`backend.ts` 的 `stop()/dispatchDeferred/queueEdit`
 或队列面板（QueueRow）时同步本条。已知边界：只调整渲染/停止路径，不动队列数据结构与转录顺序。
 
+### R-session-10　手动刷新单个会话：强读能穿过换代守卫，瞬态卡死可就地清除
+
+**需求**：大会话长时间运行后渲染层可能出现「消息已落盘但界面不显示」的卡死状态（2027-01-01 用户实报：
+连发 4 条消息文件都有、agent 都在执行，界面全部不可见，重启才恢复）。此时需要**不重启 app** 的
+手动恢复入口：对当前会话发起一次强制历史重读，绕过普通刷新在运行换代时会静默丢弃结果的代际守卫，
+同时清掉该会话卡死的瞬态状态（流式残影 live、工具进度、排队 steer、压缩标记）。
+
+**验收**：
+- 侧栏会话右键菜单提供「刷新会话 / Refresh chat」；默认快捷键 `Mod+Shift+U`（⌘⇧U）触发当前会话刷新。
+- 强制重读只校验读取序号与选中会话：**读取期间 run generation/historyKey 变化也不丢弃结果**（普通
+  刷新保持原语义不变）；读取前作废一切在途历史读取，避免旧读覆盖新读。
+- 刷新前清理该会话瞬态：`live`、`toolProgress`、`pendingSteer`、`compactionAfter`、`leaf`；**保留**
+  未确认排队 `sends` 与旧 history（读失败不闪空）；失败在界面上给出可见错误，不再静默退避无反馈。
+- 成功后递增每会话 `historyEpoch`，ChatView 以 `conversationKey` 重置尾部渲染窗口并恢复贴底跟随，
+  新落盘消息立即上屏。
+- 回归：`tests/session-refresh.test.ts`（store：force 穿越换代、瞬态清理、失败可见错误、普通刷新
+  语义不变的对照用例、快捷键注册）、`tests/session-refresh.browser.cjs`（真实 Chromium + 真实
+  PiReplicaApp：右键菜单入口、刷新后新消息上屏、贴底、瞬态清理、epoch 自增、快捷键二次刷新）。
+  变异验证：去掉 force 分支（对换代读仍丢弃）单测必红；删除侧栏菜单项浏览器测试必红。
+
+**状态**：已修复，单测 + 真实 Chromium 红→绿 + 双变异验证，待发版验收。
+
+**回归触发**：改 `adapter.ts` 的 `doRefreshHistory/refreshSession/refreshHistory` 代际守卫、
+`Sidebar.tsx` 会话菜单、`shared/settings.ts` 快捷键表时同步本条。
+
+---
+
 ### R-session-08　扩展命令启动了自己的回合时，输入框不残留已发出的原文
 
 **需求**：pi 对扩展命令（`/goal`、`/plan` 等）执行后统一回 `disposition: handled`，但语义分两种：① 命令把文字吞掉且不产生回合（`/plan` 无参 toggle），文字应退回输入框供修改；② 命令自己 `sendUserMessage` 启动了回合（pi-goal-x 的 `/goal`：把需求写进草稿并开启规划），原文已经是该回合的种子，再退回就是「goal 发出去了，输入框里还留着原文」（用户 2026-11-28 截图实报）。

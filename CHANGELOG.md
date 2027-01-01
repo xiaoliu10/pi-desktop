@@ -3,6 +3,15 @@
 所有重要变更记录在本文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 README 只保留最近版本摘要；本文件为完整记录。
 
+## [Unreleased]
+
+### English
+
+- Added a per-session manual refresh: right-click a chat in the sidebar and pick "Refresh chat" (or press ⌘⇧U / Ctrl+Shift+U) to force a history re-read of that session. This rescues the stuck state where new messages are on disk but the view never shows them (previously the only fix was restarting the app): the forced read bypasses the run-generation guard that silently dropped refresh results mid-run, clears the session's transient overlays (streaming ghost, tool progress, queued steer, compaction marker), keeps unconfirmed queued sends and old history on failure with a visible error instead of silent retry, and on success bumps a per-session history epoch so the chat resets its tail window, shows the new messages and re-sticks to the bottom. Normal automatic refresh keeps its existing semantics.
+
+### 中文
+
+- 新增单会话手动刷新：侧栏会话右键选「刷新会话」（或按 ⌘⇧U / Ctrl+Shift+U）对该会话发起强制历史重读，就地拯救「消息已落盘但界面不显示」的卡死状态（此前只能重启 app）：强制读绕过运行换代时会静默丢弃结果的代际守卫，清理该会话卡死的瞬态覆盖（流式残影、工具进度、排队 steer、压缩标记）；读失败保留未确认排队消息与旧历史并给出可见错误，不再静默退避；成功后递增每会话 history 纪元，聊天重置尾部窗口、显示新消息并恢复贴底跟随。普通自动刷新语义不变。
 
 
 ## [0.1.81] - 2026-12-26
