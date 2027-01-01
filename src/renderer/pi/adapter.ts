@@ -1038,6 +1038,11 @@ export interface PiReplicaActions {
   openSettings: (page: PiReplicaState['settingsPage']) => void;
   backToApp: () => void;
   refreshConversation: () => Promise<boolean>;
+  /** 手动刷新单个会话（可传非当前会话 key，内部先切换）：force 读历史（穿越 run 换代守卫）、
+   *  清理该会话瞬态覆盖、失败可见报错；成功后 historyEpoch[key] 自增。 */
+  refreshSession: (key: string) => Promise<boolean>;
+  /** 每会话历史纪元：refreshSession 成功后自增；ChatView 借 conversationKey 重置尾部窗口并恢复贴底。 */
+  historyEpoch: Record<string, number>;
   toggleSidebar: () => void;
   toggleProject: (cwd: string) => void;
   selectSession: (key: string) => void;
@@ -1297,6 +1302,21 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
   let historyDebounce: ReturnType<typeof setTimeout> | null = null;
   let historyInFlight = false;
   let historyWaiters: Array<(ok: boolean) => void> = [];
+  // 手动强读（refreshSession）在途计数：期间普通刷新调度一律延后（等待者排队），
+  // 否则事件触发的 refreshHistory 会在强读中途 loadSeq++ 把强读结果静默丢弃（Copilot F-1）。
+  // 用计数而非布尔：重叠的两次强读，旧请求结束时不得解除新请求的保护（Copilot F-7 二轮）。
+  let forcedRefreshCount = 0;
+  // 强读成功后的串行补读需求：存共享标记直到被消费（Copilot F-12 五轮）——
+  // 若普通历史读已在途、强读先完成，补读必须等普通读退出后执行，不能跳过。
+  let pendingFollowupRefresh = false;
+  // 最近一次成功结算的读取身份（强读可能经 resolveSession 重定向到别名，F-4）。
+  let lastSettledHistoryKey: string | null = null;
+const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: string): T => {
+  if (!obj || !(key in obj)) return (obj ?? {}) as T;
+  const next = { ...obj };
+  delete next[key];
+  return next;
+};
   // Publish history and acknowledgements atomically, avoiding duplicate user bubbles.
   const settlePendingPrompt = (value: import('../../shared/pi').PiHistory, key: string) => {
     const s = get();
@@ -1336,7 +1356,7 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
     } finally { navPlayback = false; }
     return true;
   };
-  const doRefreshHistory = async (attempt = 0): Promise<boolean> => {
+  const doRefreshHistory = async (attempt = 0, force = false): Promise<boolean> => {
     const state = get();
     const api = typeof window !== 'undefined' ? window.localPi : undefined;
     let key = state.selectedKey;
@@ -1360,6 +1380,19 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
       if (alias) {
         if (!adoptHistoryTarget(key, alias.key)) return false;
         key = alias.key;
+      }
+      if (force) {
+        // 手动强读：清理发生在身份解析之后——重定向 A→B 时清理的是实际读取身份 B
+        // 而非传入的 A（Copilot F-4）；未发布的流式缓存一并丢弃，防止 150ms 后的
+        // flushStreamEvents 把刚清掉的流式残影/工具进度写回 store（Copilot F-3）。
+        set({
+          live: dropKey(get().live, key),
+          toolProgress: dropKey(get().toolProgress, key),
+          pendingSteer: dropKey(get().pendingSteer, key),
+          compactionAfter: dropKey(get().compactionAfter, key),
+        });
+        pendingLive.delete(key);
+        pendingTools.delete(key);
       }
       const run = get().runs.find(r => r.key === key);
       const generation = run?.generation;
@@ -1398,15 +1431,29 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
       // 代际守卫（含 F-1 的无 run 读路径）：run 存在时校验 generation/historyKey 未变；
       // 读取期间 run 出现或消失都视为过期，交还给下一次由事件触发的刷新。
       const runNow = get().runs.find(r => r.key === key);
-      if (seq !== loadSeq || get().selectedKey !== key || (runNow ? runNow.generation !== generation || (runNow.historyKey ?? key) !== historyKey : generation !== undefined)) return false;
+      // force（refreshSession 手动刷新）只校验 seq 与选中会话：run generation/historyKey
+      // 在读取期间变化时普通刷新静默丢弃结果且不重试（大会话卡死现场的根因，
+      // 用户 2027-01-01 实报）；手动刷新必须能穿越换代拿到最新落盘历史。
+      const stale = runNow ? runNow.generation !== generation || (runNow.historyKey ?? key) !== historyKey : generation !== undefined;
+      if (seq !== loadSeq || get().selectedKey !== key || (!force && stale)) return false;
       settlePendingPrompt(value, key);
+      lastSettledHistoryKey = key;
+      const afterSettle = get();
+      if (afterSettle.error && afterSettle.errorKey === key && afterSettle.error.startsWith('刷新会话失败')) {
+        // 只清本次强读留下的横幅；其他来源的错误不动（Copilot F-8 二轮）。
+        set({ error: undefined, errorKey: undefined });
+      }
       if (historyReloadTimer) { clearTimeout(historyReloadTimer); historyReloadTimer = null; }
       return true;
-    } catch {
+    } catch (error) {
       // 保留旧 history：一次 IPC 失败不该把整条对话从界面上清空。
       // 但 selectSession 场景没有“旧 history”（进入会话时已置 undefined）：
       // 大会话序列化慢或 pi 忙时首次加载失败，流会永久空白且无事件再触发刷新。
       // 自动重试直到成功（退避 1s→2s→4s→…封顶 8s；成功/切会话/已加载即停）。
+      // 手动刷新（force）失败必须可见：静默重试正是「发了没反应」的体感来源之一。
+      if (force && seq === loadSeq && get().selectedKey === key) {
+        set({ error: `刷新会话失败：${(error as Error)?.message ?? String(error)}`, errorKey: key });
+      }
       if (seq === loadSeq && get().selectedKey === key) {
         scheduleHistoryReload(key, attempt + 1);
       }
@@ -1426,12 +1473,13 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
     const historyKey = historyKeyOf(key);
     const oldest = branch[0]?.id;
     if (!oldest || !s0.history?.truncated) return; // 未被截断：没有更早的页
+    const seq0 = loadSeq;
     set({ earlierLoading: true });
     try {
       startPhase('history-earlier-ipc');
       let value: PiHistory;
       try { value = await api.history(historyKey, s0.leaf, { before: oldest, count: HISTORY_PAGE }); } finally { endPhase('history-earlier-ipc'); }
-      if (get().selectedKey !== key || get().leaf !== s0.leaf || historyKeyOf(key) !== historyKey) return;
+      if (loadSeq !== seq0 || get().selectedKey !== key || get().leaf !== s0.leaf || historyKeyOf(key) !== historyKey) return;
       // 只接受「真的更长了」的结果：竞态（补拉期间又刷了一次）可能拿到同一页。
       if (value.branch.length <= branch.length) return;
       set({ history: value });
@@ -1443,10 +1491,11 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
     if (historyReloadTimer) clearTimeout(historyReloadTimer);
     historyReloadTimer = setTimeout(() => {
       historyReloadTimer = null;
-      if (get().selectedKey !== key || historyInFlight || historyDebounce) return;
+      if (get().selectedKey !== key || historyInFlight || historyDebounce || forcedRefreshCount > 0) return;
       historyInFlight = true;
       void doRefreshHistory(attempt).finally(() => {
         historyInFlight = false;
+        maybeConsumeFollowup();
         scheduleHistoryRefresh();
       });
     }, Math.min(8000, 1000 * 2 ** Math.max(0, attempt - 1)));
@@ -1482,17 +1531,30 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
       }).catch(() => undefined);
     }
   };
+  // 发起一次普通历史读（等待者随之结算）。scheduleHistoryRefresh 的防抖回调与强读
+  // 收尾的串行补读共用：等待者可能为空（强读后的无条件补读，Copilot F-11 四轮）。
+  const startDeferredHistoryRefresh = () => {
+    historyInFlight = true;
+    const waiters = historyWaiters;
+    historyWaiters = [];
+    void doRefreshHistory().then(ok => waiters.forEach(done => done(ok))).finally(() => {
+      historyInFlight = false;
+      maybeConsumeFollowup(); // 补读需求可能因本读取让位而挂起（F-12），先消费再走常规调度
+      scheduleHistoryRefresh();
+    });
+  };
+  const maybeConsumeFollowup = () => {
+    if (!pendingFollowupRefresh || forcedRefreshCount > 0 || historyInFlight) return;
+    pendingFollowupRefresh = false;
+    startDeferredHistoryRefresh();
+  };
   const scheduleHistoryRefresh = () => {
-    if (historyDebounce || historyInFlight || !historyWaiters.length) return;
+    if (historyDebounce || historyInFlight || forcedRefreshCount > 0 || !historyWaiters.length) return;
     historyDebounce = setTimeout(() => {
       historyDebounce = null;
-      historyInFlight = true;
-      const waiters = historyWaiters;
-      historyWaiters = [];
-      void doRefreshHistory().then(ok => waiters.forEach(done => done(ok))).finally(() => {
-        historyInFlight = false;
-        scheduleHistoryRefresh();
-      });
+      // 强读开始前就已排队的防抖回调在此让位：继续延后（等待者保留），不发起普通读取（Copilot F-6 二轮）。
+      if (forcedRefreshCount > 0 || historyInFlight) return;
+      startDeferredHistoryRefresh();
     }, 400);
   };
   const refreshHistory = (): Promise<boolean> => new Promise(resolve => {
@@ -1907,6 +1969,7 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
     live: {},
     toolProgress: {},
     compactionAfter: {},
+    historyEpoch: {},
     retrying: {},
     widgets: {},
 
@@ -2168,6 +2231,45 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
     openSettings: (page) => { closeTransientPopovers(); set({ view: 'settings', settingsPage: page, notificationsOpen: false }); },
     backToApp: () => { closeTransientPopovers(); set({ view: get().selectedKey ? 'chat' : 'home' }); },
     refreshConversation: refreshHistory,
+    refreshSession: async (key) => {
+      if (!key) return false;
+      const state = get();
+      if (state.selectedKey !== key) {
+        // 侧栏入口可传任意会话 key：先切换（其自身普通刷新会被下方 loadSeq++ 作废），再强制刷新。
+        // 不做 selectedKey 严格相等检查：外部快照可能经 resolveSession 重定向到链尾别名（Copilot F-4）。
+        try { await Promise.resolve(state.selectSession(key)); } catch { /* 切换失败按当前选中继续 */ }
+      }
+      ++loadSeq; // 作废一切在途历史读取（普通刷新的代际守卫在这里失效，force 读必须重新发起）
+      if (historyReloadTimer) { clearTimeout(historyReloadTimer); historyReloadTimer = null; }
+      // 遗留防抖同样让位（Copilot F-6 二轮）：等待者保留在 historyWaiters，由强读结果结算。
+      if (historyDebounce) { clearTimeout(historyDebounce); historyDebounce = null; }
+      // 抛弃分支视图：强读永远读链尾；leaf 为空也是外部重定向解析分支的前提。
+      set({ leaf: undefined });
+      forcedRefreshCount += 1;
+      try {
+        const ok = await doRefreshHistory(0, true);
+        if (ok) {
+          const settled = lastSettledHistoryKey ?? get().selectedKey ?? key;
+          set({ historyEpoch: { ...get().historyEpoch, [settled]: (get().historyEpoch[settled] ?? 0) + 1 } });
+          // 强读结果只覆盖「快照生成那一刻」：读取期间 historyKey 可能切到新链尾（同代 fork/
+          // 延续），快照之后也可能有新消息落盘——两者都会让复用成功吞掉补读请求（Copilot
+          // F-10/F-11）。因此强读成功后一律串行补读最新尾部：等待者保留排队，由补读按
+          // 最新 historyKeyOf 结算并恢复它们；不走别名比较（别名本来就存在 ≠ 读取期间变化）。
+          pendingFollowupRefresh = true;
+        } else {
+          // 失败重试目标 = 当前选中会话：lastSettledHistoryKey 可能还属于上一次成功的别的会话，
+          // 用它会把重试派给错误目标、且因选中不符被守卫丢弃（Copilot F-9 二轮）。
+          scheduleHistoryReload(get().selectedKey ?? key, 1);
+        }
+        return ok;
+      } finally {
+        forcedRefreshCount -= 1;
+        // 串行补读：由最后一个结束的强读消费标记（重叠时前面的让位）；普通读在途时
+        // 由其收尾（maybeConsumeFollowup）接管，需求不丢（Copilot F-12 五轮）。强读期间
+        // 被延后的普通刷新等待者随补读一并结算；无等待者也照读（覆盖快照后落盘的新消息）。
+        maybeConsumeFollowup();
+      }
+    },
     toggleSidebar: () => set({ sidebarCollapsed: !get().sidebarCollapsed }),
     toggleProject: (cwd) =>
       set({

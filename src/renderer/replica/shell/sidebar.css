@@ -381,7 +381,7 @@
 .pireplica .pi-sidebar__projectheading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .pireplica .pi-sidebar__projectheading .pi-iconbtn { width: 24px; height: 24px; color: var(--pi-text-secondary); }
 .pi-sidebar__session {position:relative;}
-.pi-sidebar__sessionmenu {position:fixed;z-index:50;min-width:150px;padding:5px;border:1px solid var(--pi-border);border-radius:9px;background:var(--pi-bg-card);box-shadow:0 5px 18px #0002;}
+.pi-sidebar__sessionmenu {position:fixed;z-index:50;min-width:150px;max-height:calc(100vh - 16px);overflow-y:auto;padding:5px;border:1px solid var(--pi-border);border-radius:9px;background:var(--pi-bg-card);box-shadow:0 5px 18px #0002;}
 .pi-sidebar__sessionmenu button {display:flex;align-items:center;gap:8px;width:100%;border:0;border-radius:5px;padding:8px 10px;background:transparent;color:var(--pi-text);text-align:left;font:inherit;cursor:pointer;}
 .pi-sidebar__sessionmenu button:hover {background:var(--pi-bg-hover);}
 .pi-sidebar__sessionmenu button:disabled {opacity:.4;cursor:default;}

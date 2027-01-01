@@ -22,6 +22,7 @@ export const actionNames: Record<ShortcutAction, string> = {
   workbench: '显示 / 隐藏工作面板',
   sidebar: '折叠 / 展开侧栏',
   stop: '停止当前任务',
+  refreshSession: '刷新当前会话',
 };
 
 const KEY_LABELS: Record<string, string> = {

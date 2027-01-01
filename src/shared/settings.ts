@@ -3,7 +3,7 @@ import type { AccessMode } from './access-mode';
 import type { OrchestratorPair } from './orchestrator';
 import type { ThinkingLevel } from './composer';
 export type ResourceKind = 'instructions' | 'skills' | 'prompts' | 'extensions' | 'subagents';
-export type ShortcutAction = 'search' | 'newSession' | 'settings' | 'workbench' | 'sidebar' | 'stop';
+export type ShortcutAction = 'search' | 'newSession' | 'settings' | 'workbench' | 'sidebar' | 'stop' | 'refreshSession';
 /** 新建任务页底部的固定 agent 快捷入口：点击预填提示词，可直接绑定一个 pi skill。
  *  2026-12-12 去掉「闲时任务」：它只是预填一句“慢慢做”的提示词，并不排队/延后执行，容易让人
  *  误以为有调度能力；真正的定时/延后执行走「自动化」（desktop_schedule）。 */
@@ -54,7 +54,7 @@ export const ARCHIVE_RETENTION_DAYS = [7, 30, 90] as const;
 export const DEFAULT_ARCHIVE_RETENTION_DAYS = 30;
 export const AUTO_DELETE_ARCHIVED_DAYS = [7, 30, 90, 180, 365] as const;
 export const DEFAULT_AUTO_DELETE_ARCHIVED_DAYS = 30;
-export const DEFAULT_SHORTCUTS: Record<ShortcutAction, string> = { search: 'Mod+K', newSession: 'Mod+Shift+N', settings: 'Mod+,', workbench: 'Mod+Shift+R', sidebar: 'Mod+B', stop: 'Mod+Shift+X' };
+export const DEFAULT_SHORTCUTS: Record<ShortcutAction, string> = { search: 'Mod+K', newSession: 'Mod+Shift+N', settings: 'Mod+,', workbench: 'Mod+Shift+R', sidebar: 'Mod+B', stop: 'Mod+Shift+X', refreshSession: 'Mod+Shift+U' };
 export interface EditableResource {
   id: string; name: string; path: string; scope: 'user' | 'project'; kind: ResourceKind;
   status: string; detail: string; editable: boolean;
@@ -99,6 +99,12 @@ export interface SettingsApi {
   importSession(): Promise<{ key: string; duplicate: boolean } | null>;
   runSubagent(id: string, cwd: string, task: string, parentKey?: string): Promise<import('./pi').PiRun>;
 }
+/** 老配置持久化的 shortcuts 缺少新增动作键（升级场景）：合并默认值，
+ * 显式绑定优先。热键匹配与快捷键面板共用，缺键不再让面板崩溃或热键失效。 */
+export function resolveShortcutBindings(preferences?: Partial<Record<ShortcutAction, string>> | null): Record<ShortcutAction, string> {
+  return { ...DEFAULT_SHORTCUTS, ...(preferences ?? {}) };
+}
+
 export function shortcutMatches(event: { key: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }, binding: string): boolean {
   const parts = binding.toLowerCase().split('+'), key = parts.pop();
   return event.key.toLowerCase() === key && (event.metaKey || event.ctrlKey) === parts.includes('mod') && event.shiftKey === parts.includes('shift') && event.altKey === parts.includes('alt');

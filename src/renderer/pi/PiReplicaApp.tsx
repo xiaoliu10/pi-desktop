@@ -27,7 +27,7 @@ import { ComposerAdd, ContextChips, ContextUsageChip, ProjectHeader, ThinkingMen
 import { AccessModeMenu } from './AccessModeMenu';
 import { SettingsFeatures } from './SettingsFeatures';
 import { RemotePane } from './RemotePane';
-import { DEFAULT_SHORTCUTS, DEFAULT_AGENT_PRESETS, shortcutMatches, type ShortcutAction } from '../../shared/settings';
+import { DEFAULT_SHORTCUTS, DEFAULT_AGENT_PRESETS, shortcutMatches, resolveShortcutBindings, type ShortcutAction } from '../../shared/settings';
 import { toDataUrlForDownload } from '../../shared/image-download';
 import { visibleSlashCommands } from '../../shared/slash-input';
 /**
@@ -90,7 +90,8 @@ import {
 // 测试 harness（浏览器重渲染验证）需从同一模块图取 store：直接 import '/pi/adapter.ts' 可能
 // 因 vite HMR 注入的 ?t= URL 拿到另一个模块实例，seed 到的不是组件用的 store。
 export { usePiStore };
-import type { PiCatalogProvider, UpdateStatus } from '../../shared/pi';
+import type { PiCatalogProvider, PiRun, UpdateStatus } from '../../shared/pi';
+import type { PiReplicaStore } from './adapter';
 import './replica-app.css';
 import '../replica/tokens.css';
 // automations.css 必须在 tokens.css 之后加载：它的裸按钮规则（.pi-auto button 等）与
@@ -181,6 +182,17 @@ const CLIPBOARD_IMAGE_TYPE = /^(?:image\/|public\.(?:tiff|png|jpeg|jpg|gif|heic|
 const CLIPBOARD_FILE_TYPES = ['text/uri-list', 'public.file-url'];
 
 type PasteJob = { files: File[]; plainText: string; imageAdvertised: boolean; origin: ReturnType<typeof usePiStore.getState> };
+
+/** 快捷键 → store 动作分发（无键盘细节，供全局 keydown 与测试复用）。 */
+export function dispatchShortcutAction(action: ShortcutAction, s: PiReplicaStore, run: PiRun | undefined): void {
+  if (action === 'search') s.setSearchOpen(!s.searchOpen);
+  else if (action === 'newSession') s.startNewSession();
+  else if (action === 'settings') s.openSettings('general');
+  else if (action === 'workbench') s.toggleWorkbench();
+  else if (action === 'sidebar') s.toggleSidebar();
+  else if (action === 'stop' && run) s.stop();
+  else if (action === 'refreshSession' && s.selectedKey) void s.refreshSession(s.selectedKey);
+}
 
 export default function PiReplicaApp() {
   const s = usePiStore();
@@ -278,16 +290,11 @@ export default function PiReplicaApp() {
       const hasSessionDialog = Boolean(s.selectedKey) && s.dialogs.some((d) => d.key === s.selectedKey);
       if (e.isComposing || e.repeat || hasSessionDialog || document.querySelector('dialog[open]')) return;
       if (document.body.dataset.shortcutRecording) return; // shortcuts page is capturing a new binding
-      const bindings = s.desktopPreferences?.shortcuts || DEFAULT_SHORTCUTS;
+      const bindings = resolveShortcutBindings(s.desktopPreferences?.shortcuts);
       const action = (Object.keys(bindings) as ShortcutAction[]).find(a => shortcutMatches(e, bindings[a]));
       if (!action) return;
       e.preventDefault();
-      if (action === 'search') s.setSearchOpen(!s.searchOpen);
-      else if (action === 'newSession') s.startNewSession();
-      else if (action === 'settings') s.openSettings('general');
-      else if (action === 'workbench') s.toggleWorkbench();
-      else if (action === 'sidebar') s.toggleSidebar();
-      else if (action === 'stop' && run) s.stop();
+      dispatchShortcutAction(action, s, run);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -1103,6 +1110,7 @@ export default function PiReplicaApp() {
             onOpenAutomations={()=>s.navigate('automations')}
             onToggleNotifications={s.toggleNotifications}
             onRenameSession={(id, name) => s.renameSession(id, name)}
+            onRefreshSession={(id) => void s.refreshSession(id)}
             notificationsCount={s.notifications.filter((n) => !n.read).length}
             activeOverlay={s.view === 'automations' ? 'automations' : s.view === 'plugins' ? 'plugins' : s.notificationsOpen ? 'notifications' : null}
             onNavBack={s.navBack}
@@ -1186,7 +1194,7 @@ export default function PiReplicaApp() {
                   {run?.accessMode === 'plan' && run.status === 'idle' && run.planReady && <PlanApprovalCard lang={s.lang} executing={Boolean(s.changingAccessMode)} onApprove={s.executePlan} onDecline={s.declinePlan} />}
                   <ChatView
                     messages={messages}
-                    conversationKey={s.selectedKey}
+                    conversationKey={s.selectedKey ? `${s.selectedKey}\u0000${s.historyEpoch?.[s.selectedKey] ?? 0}` : s.selectedKey}
                     onLoadEarlier={loadEarlier}
                     earlierLoading={s.earlierLoading}
                     earlierTotal={s.history?.truncated?.total}

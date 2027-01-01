@@ -4,7 +4,7 @@
  * icons and the version label. Fully props-driven per contracts.ts.
  */
 
-import { Fragment, useState, useEffect, useRef } from 'react';
+import { Fragment, useState, useEffect, useLayoutEffect, useRef } from 'react';
 import type { ProjectNavItem, SessionNavItem, SidebarProps } from '../contracts';
 import { Icon } from '../Icons';
 import { Spinner } from '../chat/ChatView';
@@ -94,6 +94,7 @@ export function Sidebar(props: SidebarProps) {
                   onSelect={() => props.onSelectSession(s.id)}
                   onRename={(name) => props.onRenameSession?.(s.id, name)}
                   onArchive={props.onArchiveSession ? () => props.onArchiveSession!(s.id) : undefined}
+                  onRefreshSession={props.onRefreshSession}
                 />
               ))}
             </ul>
@@ -119,6 +120,7 @@ export function Sidebar(props: SidebarProps) {
               onToggle={() => props.onToggleProject(p.id)}
               onRename={props.onRenameSession}
               onArchive={props.onArchiveSession}
+              onRefreshSession={props.onRefreshSession}
             /></Fragment>
           ))}
         </ul>
@@ -158,10 +160,23 @@ function SessionRow(props: {
   /** Persist a new display name. Electron renderers have no window.prompt. */
   onRename: (name: string) => void;
   onArchive?: () => void;
+  onRefreshSession?: (id: string) => void;
 }) {
   const s = props.session;
   const [menu,setMenu]=useState(false);
+  const menuRef=useRef<HTMLDivElement|null>(null);
   const [menuPosition,setMenuPosition]=useState({left:0,top:0});
+  // 菜单定位按实际高度钳制：固定预留 100px 时，条目多的菜单（新增「刷新会话」后 7 项）会把
+  // 底部条目挤出视口（Copilot F-5）。max-height+滚动由 sidebar.css 兜底超视口极端情况。
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!menu || !el) return;
+    const h = el.offsetHeight;
+    setMenuPosition(p => {
+      const top = Math.max(8, Math.min(p.top, window.innerHeight - h - 8));
+      return top === p.top ? p : { ...p, top };
+    });
+  }, [menu, setMenuPosition]);
   const [editing,setEditing]=useState(false);
   const [draft,setDraft]=useState('');
   const editRef=useRef<HTMLInputElement>(null);
@@ -254,13 +269,14 @@ function SessionRow(props: {
           <Icon name="more" size={14} />
         </button>
       </div>
-      {menu && <div className="pi-sidebar__sessionmenu" style={menuPosition} role="menu" aria-label={zh?'会话操作':'Chat actions'}>
+      {menu && <div ref={menuRef} className="pi-sidebar__sessionmenu" style={menuPosition} role="menu" aria-label={zh?'会话操作':'Chat actions'}>
         <button role="menuitem" autoFocus onClick={beginEdit}><Icon name="pencil" size={14}/>{zh?'重命名任务':'Rename chat'}</button>
         {props.onArchive && <button role="menuitem" disabled={s.busy} title={s.busy?(zh?'请先停止运行中的任务':'Stop the task first'):undefined} onClick={()=>{setMenu(false);props.onArchive?.();}}><Icon name="archive" size={14}/>{zh?'归档任务':'Archive chat'}</button>}
         {s.path && <button role="menuitem" onClick={()=>{setMenu(false);void window.localPi?.revealPath(s.path!).catch(()=>undefined);}}><Icon name="folder" size={14}/>{zh?'在 Finder 中打开':'Reveal in Finder'}</button>}
         {s.cwd && <button role="menuitem" onClick={()=>{setMenu(false);void navigator.clipboard.writeText(s.cwd!);}}><Icon name="copy" size={14}/>{zh?'复制路径':'Copy path'}</button>}
         {s.path && <button role="menuitem" onClick={()=>{setMenu(false);void navigator.clipboard.writeText(s.path!);}}><Icon name="copy" size={14}/>{zh?'复制日志路径':'Copy log path'}</button>}
         <button role="menuitem" onClick={()=>{setMenu(false);void navigator.clipboard.writeText(s.id);}}><Icon name="copy" size={14}/>{zh?'复制会话 ID':'Copy session ID'}</button>
+        {props.onRefreshSession && <button role="menuitem" onClick={()=>{setMenu(false);props.onRefreshSession!(s.id);}}><Icon name="refresh" size={14}/>{zh?'刷新会话':'Refresh chat'}</button>}
       </div>}
     </li>
   );
@@ -275,6 +291,7 @@ function ProjectRow(props: {
   onToggle: () => void;
   onRename?: (id: string, name: string) => void;
   onArchive?: (id: string) => void;
+  onRefreshSession?: (id: string) => void;
 }) {
   const p = props.project;
   // Only the most recent SIDEBAR_SESSION_LIMIT sessions stay visible until
@@ -321,6 +338,7 @@ function ProjectRow(props: {
               onSelect={() => props.onSelectSession(s.id)}
               onRename={(name) => props.onRename?.(s.id, name)}
               onArchive={props.onArchive ? () => props.onArchive!(s.id) : undefined}
+              onRefreshSession={props.onRefreshSession}
             />
           ))}
           {p.sessions.length === 0 && <li className="pi-sidebar__empty">{props.labels.noChats}</li>}
