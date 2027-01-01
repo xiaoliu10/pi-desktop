@@ -1306,6 +1306,9 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
   // 否则事件触发的 refreshHistory 会在强读中途 loadSeq++ 把强读结果静默丢弃（Copilot F-1）。
   // 用计数而非布尔：重叠的两次强读，旧请求结束时不得解除新请求的保护（Copilot F-7 二轮）。
   let forcedRefreshCount = 0;
+  // 强读成功后的串行补读需求：存共享标记直到被消费（Copilot F-12 五轮）——
+  // 若普通历史读已在途、强读先完成，补读必须等普通读退出后执行，不能跳过。
+  let pendingFollowupRefresh = false;
   // 最近一次成功结算的读取身份（强读可能经 resolveSession 重定向到别名，F-4）。
   let lastSettledHistoryKey: string | null = null;
 const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: string): T => {
@@ -1492,6 +1495,7 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
       historyInFlight = true;
       void doRefreshHistory(attempt).finally(() => {
         historyInFlight = false;
+        maybeConsumeFollowup();
         scheduleHistoryRefresh();
       });
     }, Math.min(8000, 1000 * 2 ** Math.max(0, attempt - 1)));
@@ -1535,15 +1539,21 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
     historyWaiters = [];
     void doRefreshHistory().then(ok => waiters.forEach(done => done(ok))).finally(() => {
       historyInFlight = false;
+      maybeConsumeFollowup(); // 补读需求可能因本读取让位而挂起（F-12），先消费再走常规调度
       scheduleHistoryRefresh();
     });
+  };
+  const maybeConsumeFollowup = () => {
+    if (!pendingFollowupRefresh || forcedRefreshCount > 0 || historyInFlight) return;
+    pendingFollowupRefresh = false;
+    startDeferredHistoryRefresh();
   };
   const scheduleHistoryRefresh = () => {
     if (historyDebounce || historyInFlight || forcedRefreshCount > 0 || !historyWaiters.length) return;
     historyDebounce = setTimeout(() => {
       historyDebounce = null;
       // 强读开始前就已排队的防抖回调在此让位：继续延后（等待者保留），不发起普通读取（Copilot F-6 二轮）。
-      if (forcedRefreshCount > 0) { scheduleHistoryRefresh(); return; }
+      if (forcedRefreshCount > 0 || historyInFlight) return;
       startDeferredHistoryRefresh();
     }, 400);
   };
@@ -2236,7 +2246,6 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
       // 抛弃分支视图：强读永远读链尾；leaf 为空也是外部重定向解析分支的前提。
       set({ leaf: undefined });
       forcedRefreshCount += 1;
-      let needsFollowupRead = false;
       try {
         const ok = await doRefreshHistory(0, true);
         if (ok) {
@@ -2246,7 +2255,7 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
           // 延续），快照之后也可能有新消息落盘——两者都会让复用成功吞掉补读请求（Copilot
           // F-10/F-11）。因此强读成功后一律串行补读最新尾部：等待者保留排队，由补读按
           // 最新 historyKeyOf 结算并恢复它们；不走别名比较（别名本来就存在 ≠ 读取期间变化）。
-          needsFollowupRead = true;
+          pendingFollowupRefresh = true;
         } else {
           // 失败重试目标 = 当前选中会话：lastSettledHistoryKey 可能还属于上一次成功的别的会话，
           // 用它会把重试派给错误目标、且因选中不符被守卫丢弃（Copilot F-9 二轮）。
@@ -2255,9 +2264,10 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
         return ok;
       } finally {
         forcedRefreshCount -= 1;
-        // 串行补读：由最后一个结束的强读执行（重叠时前面的让位）。强读期间被延后的
-        // 普通刷新等待者随这条读取一并结算；无等待者也照读（覆盖快照后落盘的新消息）。
-        if (needsFollowupRead && forcedRefreshCount === 0 && !historyInFlight) startDeferredHistoryRefresh();
+        // 串行补读：由最后一个结束的强读消费标记（重叠时前面的让位）；普通读在途时
+        // 由其收尾（maybeConsumeFollowup）接管，需求不丢（Copilot F-12 五轮）。强读期间
+        // 被延后的普通刷新等待者随补读一并结算；无等待者也照读（覆盖快照后落盘的新消息）。
+        maybeConsumeFollowup();
       }
     },
     toggleSidebar: () => set({ sidebarCollapsed: !get().sidebarCollapsed }),

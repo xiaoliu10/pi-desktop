@@ -103,6 +103,12 @@ beforeEach(() => {
   resetStore();
 });
 
+/** 排干前序用例遗留的定时器读取（串行补读防抖 400ms）：保证本用例计数从零开始。 */
+const drainStrayReads = async () => {
+  await new Promise(r => setTimeout(r, 460));
+  while (pendingReads.length) resolveAt(0, B0);
+};
+
 describe('refreshSession：单个会话的手动强制刷新', () => {
   it('读取期间 run 换代（g1→g2）也不丢弃结果：新消息上屏、瞬态清理、historyEpoch 自增', async () => {
     usePiStore.setState({ live: { k1: { t1: { role: 'assistant', content: [{ type: 'text', text: '卡死的流式残影' }] } } }, toolProgress: { k1: [{ name: 'bash', text: '残留进度' }] } } as never);
@@ -294,6 +300,7 @@ describe('refreshSession：单个会话的手动强制刷新', () => {
   });
 
   it('强读期间 historyKey 切到新链尾（同代 fork）：等待者不得复用旧快照，必须补读最新目标', async () => {
+    await drainStrayReads();
     const done = usePiStore.getState().refreshSession('k1');
     await waitRead(); // 强读（目标 T=k1）在途
     // 读取期间：同代 run 把 historyKey 切到 U（fork/延续），并有事件刷新请求排队
@@ -316,6 +323,7 @@ describe('refreshSession：单个会话的手动强制刷新', () => {
   });
 
   it('强读快照生成后落盘的新消息：强读结束必须串行补读最新尾部，不得复用成功吞掉补读', async () => {
+    await drainStrayReads();
     const done = usePiStore.getState().refreshSession('k1');
     await waitRead();
     resolveNext(B1); // 强读回包：此刻的快照（目标/代际均未变化）
@@ -328,6 +336,23 @@ describe('refreshSession：单个会话的手动强制刷新', () => {
     await vi.waitFor(() => {
       expect((usePiStore.getState() as unknown as { history?: { branch: PiEntry[] } }).history?.branch.some(e => e.id === 'u2')).toBe(true);
     }, { timeout: 2500 });
+  });
+
+  it('普通读先开始、强读先完成：被丢弃的普通读退出后仍必须执行串行补读', async () => {
+    await drainStrayReads();
+    emit({ type: 'sessions-changed' }); // 先让一条普通读经防抖在途
+    await vi.waitFor(() => expect(pendingReads.length).toBe(1), { timeout: 2500 });
+    const done = usePiStore.getState().refreshSession('k1'); // 强读启动（作废普通读序号）
+    await vi.waitFor(() => expect(pendingReads.length).toBe(2), { timeout: 2500 });
+    resolveAt(1, B1); // 强读先完成
+    expect(await done).toBe(true);
+    resolveAt(0, B0); // 旧普通读后完成 → 被序号守卫丢弃（补读需求不得因此丢失）
+    await vi.waitFor(() => expect(pendingReads.length).toBe(1), { timeout: 3000 }); // 串行补读
+    resolveAt(0, [...B1, entry('u2', 'a1', 'user', '快照后落盘的新消息：必须可见')]);
+    await vi.waitFor(() => {
+      expect((usePiStore.getState() as unknown as { history?: { branch: PiEntry[] } }).history?.branch.some(e => e.id === 'u2')).toBe(true);
+    }, { timeout: 2500 });
+    while (pendingReads.length) resolveAt(0, B0);
   });
 
   it('默认快捷键 Mod+Shift+U 绑定 refreshSession，可被 shortcutMatches 命中', () => {
