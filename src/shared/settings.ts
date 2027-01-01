@@ -99,6 +99,12 @@ export interface SettingsApi {
   importSession(): Promise<{ key: string; duplicate: boolean } | null>;
   runSubagent(id: string, cwd: string, task: string, parentKey?: string): Promise<import('./pi').PiRun>;
 }
+/** 老配置持久化的 shortcuts 缺少新增动作键（升级场景）：合并默认值，
+ * 显式绑定优先。热键匹配与快捷键面板共用，缺键不再让面板崩溃或热键失效。 */
+export function resolveShortcutBindings(preferences?: Partial<Record<ShortcutAction, string>> | null): Record<ShortcutAction, string> {
+  return { ...DEFAULT_SHORTCUTS, ...(preferences ?? {}) };
+}
+
 export function shortcutMatches(event: { key: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }, binding: string): boolean {
   const parts = binding.toLowerCase().split('+'), key = parts.pop();
   return event.key.toLowerCase() === key && (event.metaKey || event.ctrlKey) === parts.includes('mod') && event.shiftKey === parts.includes('shift') && event.altKey === parts.includes('alt');

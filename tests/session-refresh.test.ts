@@ -8,7 +8,7 @@
 // 普通 refreshConversation 的守卫语义保持不变（对照测试）。
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { usePiStore } from '../src/renderer/pi/adapter';
-import { DEFAULT_SHORTCUTS, shortcutMatches } from '../src/shared/settings';
+import { DEFAULT_SHORTCUTS, resolveShortcutBindings, shortcutMatches } from '../src/shared/settings';
 import type { PiEntry, PiRun } from '../src/shared/pi';
 
 const entry = (id: string, parentId: string | undefined, role: 'user' | 'assistant', text: string): PiEntry => ({
@@ -353,6 +353,15 @@ describe('refreshSession：单个会话的手动强制刷新', () => {
       expect((usePiStore.getState() as unknown as { history?: { branch: PiEntry[] } }).history?.branch.some(e => e.id === 'u2')).toBe(true);
     }, { timeout: 2500 });
     while (pendingReads.length) resolveAt(0, B0);
+  });
+
+  it('老配置持久化的 shortcuts 缺新动作键：合并默认值，面板与热键都能命中新动作', () => {
+    const legacy = resolveShortcutBindings({ search: 'Mod+K' } as never);
+    expect(legacy.refreshSession).toBe('Mod+Shift+U'); // 新动作回退默认，老用户升级后热键可用
+    expect(legacy.search).toBe('Mod+K'); // 用户显式绑定优先
+    expect(legacy.stop).toBe(DEFAULT_SHORTCUTS.stop);
+    // 全部为空/未配置：整体默认
+    expect(resolveShortcutBindings(undefined).refreshSession).toBe('Mod+Shift+U');
   });
 
   it('默认快捷键 Mod+Shift+U 绑定 refreshSession，可被 shortcutMatches 命中', () => {

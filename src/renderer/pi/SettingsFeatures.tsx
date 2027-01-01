@@ -1,7 +1,7 @@
 import type { AccessMode } from '../../shared/access-mode';
 import { Icon } from '../replica/Icons';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ARCHIVE_RETENTION_DAYS, DEFAULT_ARCHIVE_RETENTION_DAYS, DEFAULT_SHORTCUTS, type DesktopPreferences, type ResourceKind, type EditableResource, type ResourceDocument, type SettingsSnapshot, type ShortcutAction } from '../../shared/settings';
+import { ARCHIVE_RETENTION_DAYS, DEFAULT_ARCHIVE_RETENTION_DAYS, DEFAULT_SHORTCUTS, resolveShortcutBindings, type DesktopPreferences, type ResourceKind, type EditableResource, type ResourceDocument, type SettingsSnapshot, type ShortcutAction } from '../../shared/settings';
 import type { SettingsNavId } from '../replica/contracts';
 import { usePiStore } from './adapter';
 import { ShortcutsPane } from './ShortcutsPane';
@@ -59,7 +59,7 @@ export function SettingsFeatures({page,cwd,query,workspace,loadedExtensionPaths,
     if (page === 'shortcuts') {
       const preferences = await api().readDesktopPreferences();
       if (n !== sequence.current) return;
-      setShortcutBindings(preferences.shortcuts);
+      setShortcutBindings(resolveShortcutBindings(preferences.shortcuts));
       usePiStore.setState({ desktopPreferences: preferences });
       return;
     }

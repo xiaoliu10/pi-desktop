@@ -27,7 +27,7 @@ import { ComposerAdd, ContextChips, ContextUsageChip, ProjectHeader, ThinkingMen
 import { AccessModeMenu } from './AccessModeMenu';
 import { SettingsFeatures } from './SettingsFeatures';
 import { RemotePane } from './RemotePane';
-import { DEFAULT_SHORTCUTS, DEFAULT_AGENT_PRESETS, shortcutMatches, type ShortcutAction } from '../../shared/settings';
+import { DEFAULT_SHORTCUTS, DEFAULT_AGENT_PRESETS, shortcutMatches, resolveShortcutBindings, type ShortcutAction } from '../../shared/settings';
 import { toDataUrlForDownload } from '../../shared/image-download';
 import { visibleSlashCommands } from '../../shared/slash-input';
 /**
@@ -290,7 +290,7 @@ export default function PiReplicaApp() {
       const hasSessionDialog = Boolean(s.selectedKey) && s.dialogs.some((d) => d.key === s.selectedKey);
       if (e.isComposing || e.repeat || hasSessionDialog || document.querySelector('dialog[open]')) return;
       if (document.body.dataset.shortcutRecording) return; // shortcuts page is capturing a new binding
-      const bindings = s.desktopPreferences?.shortcuts || DEFAULT_SHORTCUTS;
+      const bindings = resolveShortcutBindings(s.desktopPreferences?.shortcuts);
       const action = (Object.keys(bindings) as ShortcutAction[]).find(a => shortcutMatches(e, bindings[a]));
       if (!action) return;
       e.preventDefault();
