@@ -3,7 +3,7 @@ import type { AccessMode } from './access-mode';
 import type { OrchestratorPair } from './orchestrator';
 import type { ThinkingLevel } from './composer';
 export type ResourceKind = 'instructions' | 'skills' | 'prompts' | 'extensions' | 'subagents';
-export type ShortcutAction = 'search' | 'newSession' | 'settings' | 'workbench' | 'sidebar' | 'stop';
+export type ShortcutAction = 'search' | 'newSession' | 'settings' | 'workbench' | 'sidebar' | 'stop' | 'refreshSession';
 /** 新建任务页底部的固定 agent 快捷入口：点击预填提示词，可直接绑定一个 pi skill。
  *  2026-12-12 去掉「闲时任务」：它只是预填一句“慢慢做”的提示词，并不排队/延后执行，容易让人
  *  误以为有调度能力；真正的定时/延后执行走「自动化」（desktop_schedule）。 */
@@ -54,7 +54,7 @@ export const ARCHIVE_RETENTION_DAYS = [7, 30, 90] as const;
 export const DEFAULT_ARCHIVE_RETENTION_DAYS = 30;
 export const AUTO_DELETE_ARCHIVED_DAYS = [7, 30, 90, 180, 365] as const;
 export const DEFAULT_AUTO_DELETE_ARCHIVED_DAYS = 30;
-export const DEFAULT_SHORTCUTS: Record<ShortcutAction, string> = { search: 'Mod+K', newSession: 'Mod+Shift+N', settings: 'Mod+,', workbench: 'Mod+Shift+R', sidebar: 'Mod+B', stop: 'Mod+Shift+X' };
+export const DEFAULT_SHORTCUTS: Record<ShortcutAction, string> = { search: 'Mod+K', newSession: 'Mod+Shift+N', settings: 'Mod+,', workbench: 'Mod+Shift+R', sidebar: 'Mod+B', stop: 'Mod+Shift+X', refreshSession: 'Mod+Shift+U' };
 export interface EditableResource {
   id: string; name: string; path: string; scope: 'user' | 'project'; kind: ResourceKind;
   status: string; detail: string; editable: boolean;

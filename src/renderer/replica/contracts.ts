@@ -89,6 +89,8 @@ export interface SidebarProps {
   /** Rename a session's desktop display name (Electron has no window.prompt). */
   onRenameSession?: (id: string, name: string) => void;
   onArchiveSession?: (id: string) => void;
+  /** 会话右键「刷新会话」：强制重读该会话历史（可传非当前会话，内部先切换）。 */
+  onRefreshSession?: (id: string) => void;
   onOpenArchive?: () => void;
   archivedCount?: number;
   notificationsCount?: number;

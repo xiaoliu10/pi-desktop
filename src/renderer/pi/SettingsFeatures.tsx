@@ -15,7 +15,7 @@ import { VoicePane } from './VoicePane';
 import { MemoryBrowser, MemorySwitch } from './MemoryControls';
 const api = () => window.localPi;
 const names: Record<string,string>={ai:'AI 默认行为',memory:'记忆',shortcuts:'快捷键',voice:'语音输入',instructions:'指令与提示词',skills:'技能',mcp:'MCP 服务',extensions:'扩展',subagents:'子代理',workspace:'连接',import:'导入会话',projects:'项目',archived:'已归档会话',usage:'数据统计'};
-const actionNames:Record<ShortcutAction,string>={search:'全局搜索',newSession:'新建会话',settings:'打开设置',workbench:'显示 / 隐藏工作面板',sidebar:'折叠 / 展开侧栏',stop:'停止当前任务'};
+const actionNames:Record<ShortcutAction,string>={search:'全局搜索',newSession:'新建会话',settings:'打开设置',workbench:'显示 / 隐藏工作面板',sidebar:'折叠 / 展开侧栏',stop:'停止当前任务',refreshSession:'刷新当前会话'};
 const template=(kind:ResourceKind,name:string)=>kind==='extensions'?`export default function(pi) {\n  pi.registerCommand('${name}', {\n    description: '我的扩展命令',\n    handler: async (_args, ctx) => { ctx.ui.notify('扩展已运行'); }\n  });\n}\n`:kind==='skills'?`---\nname: ${name}\ndescription: 描述何时应该使用这个技能\n---\n\n# ${name}\n\n在这里填写步骤。\n`:kind==='subagents'?`---\nname: ${name}\ndescription: 专注的只读研究助手\ntools: read, grep, find, ls\n---\n\n你是一个只读研究助手。根据任务检查项目并给出结论，不修改文件。\n`:`# ${name}\n\n在这里填写指令。\n`;
 export function SettingsFeatures({page,cwd,query,workspace,loadedExtensionPaths,extensionsContent}:{page:SettingsNavId;cwd?:string;query:string;workspace:ReactNode;loadedExtensionPaths?: string[];extensionsContent?:ReactNode}) {
   const [data,setData]=useState<SettingsSnapshot>();const [project,setProject]=useState(cwd||'');

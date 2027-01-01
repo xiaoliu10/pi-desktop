@@ -1038,6 +1038,11 @@ export interface PiReplicaActions {
   openSettings: (page: PiReplicaState['settingsPage']) => void;
   backToApp: () => void;
   refreshConversation: () => Promise<boolean>;
+  /** 手动刷新单个会话（可传非当前会话 key，内部先切换）：force 读历史（穿越 run 换代守卫）、
+   *  清理该会话瞬态覆盖、失败可见报错；成功后 historyEpoch[key] 自增。 */
+  refreshSession: (key: string) => Promise<boolean>;
+  /** 每会话历史纪元：refreshSession 成功后自增；ChatView 借 conversationKey 重置尾部窗口并恢复贴底。 */
+  historyEpoch: Record<string, number>;
   toggleSidebar: () => void;
   toggleProject: (cwd: string) => void;
   selectSession: (key: string) => void;
@@ -1297,6 +1302,12 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
   let historyDebounce: ReturnType<typeof setTimeout> | null = null;
   let historyInFlight = false;
   let historyWaiters: Array<(ok: boolean) => void> = [];
+const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: string): T => {
+  if (!obj || !(key in obj)) return (obj ?? {}) as T;
+  const next = { ...obj };
+  delete next[key];
+  return next;
+};
   // Publish history and acknowledgements atomically, avoiding duplicate user bubbles.
   const settlePendingPrompt = (value: import('../../shared/pi').PiHistory, key: string) => {
     const s = get();
@@ -1336,7 +1347,7 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
     } finally { navPlayback = false; }
     return true;
   };
-  const doRefreshHistory = async (attempt = 0): Promise<boolean> => {
+  const doRefreshHistory = async (attempt = 0, force = false): Promise<boolean> => {
     const state = get();
     const api = typeof window !== 'undefined' ? window.localPi : undefined;
     let key = state.selectedKey;
@@ -1398,15 +1409,23 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
       // 代际守卫（含 F-1 的无 run 读路径）：run 存在时校验 generation/historyKey 未变；
       // 读取期间 run 出现或消失都视为过期，交还给下一次由事件触发的刷新。
       const runNow = get().runs.find(r => r.key === key);
-      if (seq !== loadSeq || get().selectedKey !== key || (runNow ? runNow.generation !== generation || (runNow.historyKey ?? key) !== historyKey : generation !== undefined)) return false;
+      // force（refreshSession 手动刷新）只校验 seq 与选中会话：run generation/historyKey
+      // 在读取期间变化时普通刷新静默丢弃结果且不重试（大会话卡死现场的根因，
+      // 用户 2027-01-01 实报）；手动刷新必须能穿越换代拿到最新落盘历史。
+      const stale = runNow ? runNow.generation !== generation || (runNow.historyKey ?? key) !== historyKey : generation !== undefined;
+      if (seq !== loadSeq || get().selectedKey !== key || (!force && stale)) return false;
       settlePendingPrompt(value, key);
       if (historyReloadTimer) { clearTimeout(historyReloadTimer); historyReloadTimer = null; }
       return true;
-    } catch {
+    } catch (error) {
       // 保留旧 history：一次 IPC 失败不该把整条对话从界面上清空。
       // 但 selectSession 场景没有“旧 history”（进入会话时已置 undefined）：
       // 大会话序列化慢或 pi 忙时首次加载失败，流会永久空白且无事件再触发刷新。
       // 自动重试直到成功（退避 1s→2s→4s→…封顶 8s；成功/切会话/已加载即停）。
+      // 手动刷新（force）失败必须可见：静默重试正是「发了没反应」的体感来源之一。
+      if (force && seq === loadSeq && get().selectedKey === key) {
+        set({ error: `刷新会话失败：${(error as Error)?.message ?? String(error)}`, errorKey: key });
+      }
       if (seq === loadSeq && get().selectedKey === key) {
         scheduleHistoryReload(key, attempt + 1);
       }
@@ -1907,6 +1926,7 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
     live: {},
     toolProgress: {},
     compactionAfter: {},
+    historyEpoch: {},
     retrying: {},
     widgets: {},
 
@@ -2168,6 +2188,29 @@ export const usePiStore = create<PiReplicaStore>((set, get) => {
     openSettings: (page) => { closeTransientPopovers(); set({ view: 'settings', settingsPage: page, notificationsOpen: false }); },
     backToApp: () => { closeTransientPopovers(); set({ view: get().selectedKey ? 'chat' : 'home' }); },
     refreshConversation: refreshHistory,
+    refreshSession: async (key) => {
+      if (!key) return false;
+      const state = get();
+      if (state.selectedKey !== key) {
+        // 侧栏入口可传任意会话 key：先切换（其自身普通刷新会被下方 loadSeq++ 作废），再强制刷新。
+        try { await Promise.resolve(state.selectSession(key)); } catch { /* 切换失败按当前选中继续 */ }
+        if (get().selectedKey !== key) return false;
+      }
+      ++loadSeq; // 作废一切在途历史读取（普通刷新的代际守卫在这里失效，force 读必须重新发起）
+      if (historyReloadTimer) { clearTimeout(historyReloadTimer); historyReloadTimer = null; }
+      // 清掉该会话卡死的瞬态覆盖（流式残影/工具进度/排队 steer/压缩标记）；
+      // 保留未确认排队 sends 与旧 history——读失败不闪空，且由 force 失败路径给出可见错误。
+      set({
+        leaf: undefined,
+        live: dropKey(get().live, key),
+        toolProgress: dropKey(get().toolProgress, key),
+        pendingSteer: dropKey(get().pendingSteer, key),
+        compactionAfter: dropKey(get().compactionAfter, key),
+      });
+      const ok = await doRefreshHistory(0, true);
+      if (ok) set({ historyEpoch: { ...get().historyEpoch, [key]: (get().historyEpoch[key] ?? 0) + 1 } });
+      return ok;
+    },
     toggleSidebar: () => set({ sidebarCollapsed: !get().sidebarCollapsed }),
     toggleProject: (cwd) =>
       set({

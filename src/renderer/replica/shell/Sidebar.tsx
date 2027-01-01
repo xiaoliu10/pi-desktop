@@ -94,6 +94,7 @@ export function Sidebar(props: SidebarProps) {
                   onSelect={() => props.onSelectSession(s.id)}
                   onRename={(name) => props.onRenameSession?.(s.id, name)}
                   onArchive={props.onArchiveSession ? () => props.onArchiveSession!(s.id) : undefined}
+                  onRefreshSession={props.onRefreshSession}
                 />
               ))}
             </ul>
@@ -119,6 +120,7 @@ export function Sidebar(props: SidebarProps) {
               onToggle={() => props.onToggleProject(p.id)}
               onRename={props.onRenameSession}
               onArchive={props.onArchiveSession}
+              onRefreshSession={props.onRefreshSession}
             /></Fragment>
           ))}
         </ul>
@@ -158,6 +160,7 @@ function SessionRow(props: {
   /** Persist a new display name. Electron renderers have no window.prompt. */
   onRename: (name: string) => void;
   onArchive?: () => void;
+  onRefreshSession?: (id: string) => void;
 }) {
   const s = props.session;
   const [menu,setMenu]=useState(false);
@@ -261,6 +264,7 @@ function SessionRow(props: {
         {s.cwd && <button role="menuitem" onClick={()=>{setMenu(false);void navigator.clipboard.writeText(s.cwd!);}}><Icon name="copy" size={14}/>{zh?'复制路径':'Copy path'}</button>}
         {s.path && <button role="menuitem" onClick={()=>{setMenu(false);void navigator.clipboard.writeText(s.path!);}}><Icon name="copy" size={14}/>{zh?'复制日志路径':'Copy log path'}</button>}
         <button role="menuitem" onClick={()=>{setMenu(false);void navigator.clipboard.writeText(s.id);}}><Icon name="copy" size={14}/>{zh?'复制会话 ID':'Copy session ID'}</button>
+        {props.onRefreshSession && <button role="menuitem" onClick={()=>{setMenu(false);props.onRefreshSession!(s.id);}}><Icon name="refresh" size={14}/>{zh?'刷新会话':'Refresh chat'}</button>}
       </div>}
     </li>
   );
@@ -275,6 +279,7 @@ function ProjectRow(props: {
   onToggle: () => void;
   onRename?: (id: string, name: string) => void;
   onArchive?: (id: string) => void;
+  onRefreshSession?: (id: string) => void;
 }) {
   const p = props.project;
   // Only the most recent SIDEBAR_SESSION_LIMIT sessions stay visible until
@@ -321,6 +326,7 @@ function ProjectRow(props: {
               onSelect={() => props.onSelectSession(s.id)}
               onRename={(name) => props.onRename?.(s.id, name)}
               onArchive={props.onArchive ? () => props.onArchive!(s.id) : undefined}
+              onRefreshSession={props.onRefreshSession}
             />
           ))}
           {p.sessions.length === 0 && <li className="pi-sidebar__empty">{props.labels.noChats}</li>}
