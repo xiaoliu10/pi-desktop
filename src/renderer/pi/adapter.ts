@@ -1527,19 +1527,24 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
       }).catch(() => undefined);
     }
   };
+  // 发起一次普通历史读（等待者随之结算）。scheduleHistoryRefresh 的防抖回调与强读
+  // 收尾的串行补读共用：等待者可能为空（强读后的无条件补读，Copilot F-11 四轮）。
+  const startDeferredHistoryRefresh = () => {
+    historyInFlight = true;
+    const waiters = historyWaiters;
+    historyWaiters = [];
+    void doRefreshHistory().then(ok => waiters.forEach(done => done(ok))).finally(() => {
+      historyInFlight = false;
+      scheduleHistoryRefresh();
+    });
+  };
   const scheduleHistoryRefresh = () => {
     if (historyDebounce || historyInFlight || forcedRefreshCount > 0 || !historyWaiters.length) return;
     historyDebounce = setTimeout(() => {
       historyDebounce = null;
       // 强读开始前就已排队的防抖回调在此让位：继续延后（等待者保留），不发起普通读取（Copilot F-6 二轮）。
       if (forcedRefreshCount > 0) { scheduleHistoryRefresh(); return; }
-      historyInFlight = true;
-      const waiters = historyWaiters;
-      historyWaiters = [];
-      void doRefreshHistory().then(ok => waiters.forEach(done => done(ok))).finally(() => {
-        historyInFlight = false;
-        scheduleHistoryRefresh();
-      });
+      startDeferredHistoryRefresh();
     }, 400);
   };
   const refreshHistory = (): Promise<boolean> => new Promise(resolve => {
@@ -2237,19 +2242,11 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
         if (ok) {
           const settled = lastSettledHistoryKey ?? get().selectedKey ?? key;
           set({ historyEpoch: { ...get().historyEpoch, [settled]: (get().historyEpoch[settled] ?? 0) + 1 } });
-          // 强读结果只覆盖结算身份：若读取期间 historyKey 已切到新链尾（同代 fork/延续，
-          // Copilot F-10 三轮），强读快照是旧目标的——等待者不能复用为成功（会让新链尾消息
-          // 继续不可见且无人补读），改为在退出调度保护后补一条普通刷新读最新目标。
-          const currentAlias = get().runs.find(r => r.key === settled)?.historyKey ?? resolvedHistoryKeys.get(settled) ?? settled;
-          if (currentAlias !== settled) {
-            needsFollowupRead = true;
-          } else {
-            // 强读拿到的是此刻全量最新历史：强读期间被延后的普通刷新请求直接复用结果，
-            // 不再发起重复读取（普通读取会 loadSeq++ 与强读竞争，F-1）。
-            const waiters = historyWaiters;
-            historyWaiters = [];
-            waiters.forEach(done => done(true));
-          }
+          // 强读结果只覆盖「快照生成那一刻」：读取期间 historyKey 可能切到新链尾（同代 fork/
+          // 延续），快照之后也可能有新消息落盘——两者都会让复用成功吞掉补读请求（Copilot
+          // F-10/F-11）。因此强读成功后一律串行补读最新尾部：等待者保留排队，由补读按
+          // 最新 historyKeyOf 结算并恢复它们；不走别名比较（别名本来就存在 ≠ 读取期间变化）。
+          needsFollowupRead = true;
         } else {
           // 失败重试目标 = 当前选中会话：lastSettledHistoryKey 可能还属于上一次成功的别的会话，
           // 用它会把重试派给错误目标、且因选中不符被守卫丢弃（Copilot F-9 二轮）。
@@ -2258,7 +2255,9 @@ const dropKey = <T extends Record<string, unknown>>(obj: T | undefined, key: str
         return ok;
       } finally {
         forcedRefreshCount -= 1;
-        if (needsFollowupRead) scheduleHistoryRefresh();
+        // 串行补读：由最后一个结束的强读执行（重叠时前面的让位）。强读期间被延后的
+        // 普通刷新等待者随这条读取一并结算；无等待者也照读（覆盖快照后落盘的新消息）。
+        if (needsFollowupRead && forcedRefreshCount === 0 && !historyInFlight) startDeferredHistoryRefresh();
       }
     },
     toggleSidebar: () => set({ sidebarCollapsed: !get().sidebarCollapsed }),

@@ -138,7 +138,10 @@ describe('refreshSession：单个会话的手动强制刷新', () => {
     await waitRead();
     resolveNext(B1);
     expect(await done).toBe(true);
-    await new Promise(r => setTimeout(r, 500)); // 切换触发的普通刷新被强读延后并复用结果：不再有第二条读取
+    // 切换触发的普通刷新被强读延后，由强读后的串行补读承载
+    await vi.waitFor(() => expect(pendingReads.length).toBe(1), { timeout: 2500 });
+    resolveAt(0, B1);
+    await new Promise(r => setTimeout(r, 200));
     expect(pendingReads.length).toBe(0);
     const s = usePiStore.getState() as unknown as { selectedKey?: string; history?: { branch: PiEntry[] }; historyEpoch: Record<string, number> };
     expect(s.selectedKey).toBe('k1');
@@ -153,10 +156,13 @@ describe('refreshSession：单个会话的手动强制刷新', () => {
     emit({ type: 'sessions-changed' }); // 事件触发的普通刷新请求（强读在途 → 必须延后）
     await new Promise(r => setTimeout(r, 500)); // 跨过 400ms 防抖：延后期内不得真的发起读取
     expect(pendingReads.length).toBe(1); // 普通刷新被强读延后，没有发起第二条读取
-    usePiStore.setState({ runs: [run('g2')] } as never); // 读取期间换代
+    usePiStore.setState({ runs: [run('g2')] } as never);
     resolveNext(B1);
     expect(await done).toBe(true);
-    await new Promise(r => setTimeout(r, 120)); // 强读成功后：延后的等待者复用结果，不再重读
+    // 强读结束后串行补读（承载被延后的等待者）：恰好一条，不重复
+    await vi.waitFor(() => expect(pendingReads.length).toBe(1), { timeout: 2500 });
+    resolveAt(0, B1);
+    await new Promise(r => setTimeout(r, 200));
     expect(pendingReads.length).toBe(0);
     const s = usePiStore.getState() as unknown as { history?: { branch: PiEntry[] }; historyEpoch: Record<string, number> };
     expect(s.history?.branch.map(e => e.id)).toEqual(['u0', 'a0', 'u1', 'a1']);
@@ -238,8 +244,11 @@ describe('refreshSession：单个会话的手动强制刷新', () => {
     usePiStore.setState({ runs: [run('g2')] } as never);
     resolveAt(0, B1); // 回最新强读
     expect(await second).toBe(true);
-    await new Promise(r => setTimeout(r, 120));
-    expect(pendingReads.length).toBe(0); // 事件刷新复用最新强读结果，没有重读
+    // 最后一个强读结束后串行补读（承载事件刷新等待者）：恰好一条
+    await vi.waitFor(() => expect(pendingReads.length).toBe(1), { timeout: 2500 });
+    resolveAt(0, B1);
+    await new Promise(r => setTimeout(r, 200));
+    expect(pendingReads.length).toBe(0);
     const s = usePiStore.getState() as unknown as { history?: { branch: PiEntry[] }; historyEpoch: Record<string, number> };
     expect(s.history?.branch.map(e => e.id)).toEqual(['u0', 'a0', 'u1', 'a1']);
     expect(s.historyEpoch['k1']).toBe(1);
@@ -304,6 +313,21 @@ describe('refreshSession：单个会话的手动强制刷新', () => {
     }, { timeout: 2500 });
     // 清理剩余在途读取，避免污染后续用例
     while (pendingReads.length) resolveAt(0, B0);
+  });
+
+  it('强读快照生成后落盘的新消息：强读结束必须串行补读最新尾部，不得复用成功吞掉补读', async () => {
+    const done = usePiStore.getState().refreshSession('k1');
+    await waitRead();
+    resolveNext(B1); // 强读回包：此刻的快照（目标/代际均未变化）
+    expect(await done).toBe(true);
+    // 快照之后新消息落盘（无需任何事件触发）：强读结束后必须有补读把它带上来
+    await vi.waitFor(() => {
+      expect(pendingReads.length).toBeGreaterThan(0); // 串行补读已发起（防抖 400ms）
+    }, { timeout: 2500 });
+    while (pendingReads.length) resolveAt(0, [...B1, entry('u2', 'a1', 'user', '快照后落盘的新消息：必须可见')]);
+    await vi.waitFor(() => {
+      expect((usePiStore.getState() as unknown as { history?: { branch: PiEntry[] } }).history?.branch.some(e => e.id === 'u2')).toBe(true);
+    }, { timeout: 2500 });
   });
 
   it('默认快捷键 Mod+Shift+U 绑定 refreshSession，可被 shortcutMatches 命中', () => {
